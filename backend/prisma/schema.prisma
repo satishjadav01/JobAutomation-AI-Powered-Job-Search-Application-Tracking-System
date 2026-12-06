@@ -1,0 +1,275 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkMode {
+  REMOTE
+  HYBRID
+  ONSITE
+}
+
+enum JobStatus {
+  NEW
+  SHORTLISTED
+  APPLIED
+  ARCHIVED
+}
+
+enum ApplicationStatus {
+  DRAFT
+  PENDING
+  INTERVIEW
+  SUCCESSFUL
+  REJECTED
+}
+
+enum LogCategory {
+  DISCOVERY
+  APPLICATION
+  RESPONSE
+  RESUME
+  SYSTEM
+}
+
+enum LogStatus {
+  COMPLETED
+  ACTIVE
+  ATTENTION
+}
+
+enum EmailDirection {
+  INBOUND
+  OUTBOUND
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  fullName     String
+  tokenVersion Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  profile            UserProfile?
+  resumes            Resume[]
+  skills             Skill[]
+  jobs               Job[]
+  jobMatches         JobMatch[]
+  applications       Application[]
+  applicationLogs    ApplicationLog[]
+  emailMessages      EmailMessage[]
+  notifications      Notification[]
+  automationSettings AutomationSetting?
+
+  @@index([email])
+}
+
+model UserProfile {
+  id                String    @id @default(cuid())
+  userId            String    @unique
+  headline          String?
+  location          String?
+  targetRole        String?
+  targetSalaryMin   Int?
+  targetSalaryMax   Int?
+  preferredWorkMode WorkMode? @default(REMOTE)
+  bio               String?
+  linkedinUrl       String?
+  githubUrl         String?
+  portfolioUrl      String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Resume {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String
+  fileName  String
+  fileUrl   String?
+  summary   String?
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobMatches   JobMatch[]
+  applications Application[]
+
+  @@index([userId])
+}
+
+model Skill {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
+  category    String?
+  proficiency Int      @default(80)
+  yearsExp    Int?
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, name])
+  @@index([userId])
+}
+
+model Company {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  website   String?
+  industry  String?
+  location  String?
+  size      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  jobs Job[]
+}
+
+model Job {
+  id             String    @id @default(cuid())
+  userId         String
+  companyId      String
+  title          String
+  location       String
+  workMode       WorkMode  @default(REMOTE)
+  employmentType String    @default("Full-time")
+  salaryMin      Int?
+  salaryMax      Int?
+  salaryDisplay  String?
+  source         String    @default("Manual")
+  sourceUrl      String?
+  description    String?
+  status         JobStatus @default(NEW)
+  isSaved        Boolean   @default(false)
+  postedAt       DateTime  @default(now())
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company      Company       @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  jobMatches   JobMatch[]
+  applications Application[]
+
+  @@index([userId, status])
+  @@index([companyId])
+  @@index([postedAt])
+}
+
+model JobMatch {
+  id            String   @id @default(cuid())
+  userId        String
+  jobId         String
+  resumeId      String?
+  matchScore    Int
+  matchedSkills String[] @default([])
+  missingSkills String[] @default([])
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job    Job     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  resume Resume? @relation(fields: [resumeId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, jobId])
+  @@index([userId, matchScore])
+}
+
+model Application {
+  id               String            @id @default(cuid())
+  userId           String
+  jobId            String
+  resumeId         String?
+  status           ApplicationStatus @default(PENDING)
+  employerResponse String?
+  notes            String?
+  appliedAt        DateTime          @default(now())
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  user          User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job           Job              @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  resume        Resume?          @relation(fields: [resumeId], references: [id], onDelete: SetNull)
+  logs          ApplicationLog[]
+  emailMessages EmailMessage[]
+
+  @@index([userId, status])
+  @@index([jobId])
+  @@index([appliedAt])
+}
+
+model ApplicationLog {
+  id            String      @id @default(cuid())
+  userId        String
+  applicationId String?
+  category      LogCategory @default(APPLICATION)
+  title         String
+  description   String
+  status        LogStatus   @default(COMPLETED)
+  createdAt     DateTime    @default(now())
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  application Application? @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([applicationId])
+}
+
+model EmailMessage {
+  id            String         @id @default(cuid())
+  userId        String
+  applicationId String?
+  sender        String
+  recipient     String
+  subject       String
+  bodyPreview   String
+  direction     EmailDirection @default(INBOUND)
+  isRead        Boolean        @default(false)
+  receivedAt    DateTime       @default(now())
+  createdAt     DateTime       @default(now())
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  application Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, receivedAt])
+  @@index([applicationId])
+}
+
+model Notification {
+  id          String   @id @default(cuid())
+  userId      String
+  title       String
+  description String
+  href        String   @default("/")
+  isRead      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+}
+
+model AutomationSetting {
+  id                         String   @id @default(cuid())
+  userId                     String   @unique
+  autoDiscoverJobs           Boolean  @default(false)
+  autoTailorResume           Boolean  @default(false)
+  requireApprovalBeforeApply Boolean  @default(true)
+  dailyApplicationLimit      Int      @default(10)
+  minMatchScore              Int      @default(80)
+  emailNotifications         Boolean  @default(true)
+  compactDensity             Boolean  @default(false)
+  updatedAt                  DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}

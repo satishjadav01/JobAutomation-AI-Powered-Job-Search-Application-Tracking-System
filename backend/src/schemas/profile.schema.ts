@@ -1,0 +1,48 @@
+import { WorkMode } from "@prisma/client";
+import { z } from "zod";
+
+const optionalUrl = z
+  .string()
+  .trim()
+  .url("Must be a valid URL")
+  .optional()
+  .or(z.literal("").transform(() => undefined));
+
+export const updateProfileSchema = z.object({
+  fullName: z.string().trim().min(2).max(100).optional(),
+  headline: z.string().trim().max(160).optional(),
+  location: z.string().trim().max(120).optional(),
+  targetRole: z.string().trim().max(120).optional(),
+  targetSalaryMin: z.coerce.number().int().nonnegative().optional(),
+  targetSalaryMax: z.coerce.number().int().nonnegative().optional(),
+  preferredWorkMode: z.nativeEnum(WorkMode).optional(),
+  bio: z.string().trim().max(2000).optional(),
+  linkedinUrl: optionalUrl,
+  githubUrl: optionalUrl,
+  portfolioUrl: optionalUrl,
+});
+
+export const createSkillSchema = z.object({
+  name: z.string().trim().min(1, "Skill name is required").max(80),
+  category: z.string().trim().max(60).optional(),
+  proficiency: z.coerce.number().int().min(1).max(100).default(80),
+  yearsExp: z.coerce.number().int().min(0).max(50).optional(),
+});
+
+export const createResumeSchema = z.object({
+  title: z.string().trim().min(2).max(120),
+  fileName: z.string().trim().min(1).max(200),
+  fileUrl: optionalUrl,
+  summary: z.string().trim().max(3000).optional(),
+  isPrimary: z.boolean().default(false),
+});
+
+export const updateAutomationSettingsSchema = z.object({
+  autoDiscoverJobs: z.boolean().optional(),
+  autoTailorResume: z.boolean().optional(),
+  requireApprovalBeforeApply: z.boolean().optional(),
+  dailyApplicationLimit: z.coerce.number().int().min(1).max(100).optional(),
+  minMatchScore: z.coerce.number().int().min(0).max(100).optional(),
+  emailNotifications: z.boolean().optional(),
+  compactDensity: z.boolean().optional(),
+});

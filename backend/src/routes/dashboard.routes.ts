@@ -1,0 +1,176 @@
+import { Router } from "express";
+import { z } from "zod";
+import { prisma } from "../lib/prisma";
+import { requireAuth } from "../middleware/auth";
+import { validate } from "../middleware/validate";
+
+export const dashboardRouter = Router();
+
+dashboardRouter.use(requireAuth);
+
+const rangeSchema = z.object({
+  range: z.enum(["7d", "30d", "90d", "all"]).default("30d"),
+});
+
+function getRangeCutoff(range: "7d" | "30d" | "90d" | "all"): Date | null {
+  if (range === "all") return null;
+  const days = range === "7d" ? 7 : range === "30d" ? 30 : 90;
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  return date;
+}
+
+function formatMonthDay(date: Date): string {
+  return date.toLocaleDateString("en-US", { month: "short", day: "2-digit" });
+}
+
+dashboardRouter.get(
+  "/summary",
+  validate({ query: rangeSchema }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { range } = req.validated!.query as z.infer<typeof rangeSchema>;
+      const cutoff = getRangeCutoff(range);
+
+      const [jobs, applications, logs] = await Promise.all([
+        prisma.job.findMany({
+          where: {
+            userId,
+            ...(cutoff ? { postedAt: { gte: cutoff } } : {}),
+          },
+          include: {
+            company: true,
+            jobMatches: { where: { userId }, take: 1 },
+          },
+          orderBy: { postedAt: "desc" },
+        }),
+        prisma.application.findMany({
+          where: {
+            userId,
+            ...(cutoff ? { appliedAt: { gte: cutoff } } : {}),
+          },
+          include: {
+            job: { include: { company: true } },
+            resume: { select: { id: true, title: true, fileName: true } },
+          },
+          orderBy: { appliedAt: "desc" },
+        }),
+        prisma.applicationLog.findMany({
+          where: {
+            userId,
+            ...(cutoff ? { createdAt: { gte: cutoff } } : {}),
+          },
+          orderBy: { createdAt: "desc" },
+          take: 25,
+        }),
+      ]);
+
+      const totalJobsFound = jobs.length;
+      const totalApplications = applications.length;
+      const successfulApplications = applications.filter(
+        (a) => a.status === "SUCCESSFUL"
+      ).length;
+      const pendingApplications = applications.filter(
+        (a) => a.status === "PENDING"
+      ).length;
+      const interviews = applications.filter(
+        (a) => a.status === "INTERVIEW"
+      ).length;
+      const rejections = applications.filter(
+        (a) => a.status === "REJECTED"
+      ).length;
+      const employerResponses = applications.filter(
+        (a) =>
+          a.status === "INTERVIEW" ||
+          a.status === "SUCCESSFUL" ||
+          a.status === "REJECTED" ||
+          Boolean(a.employerResponse)
+      ).length;
+
+      const pct = (part: number) =>
+        totalApplications > 0
+          ? `${((part / totalApplications) * 100).toFixed(1)}%`
+          : "0.0%";
+
+      // Build daily activity series ordered chronologically
+      const dailyMap = new Map<
+        string,
+        { date: string; applications: number; responses: number; interviews: number }
+      >();
+      for (const app of [...applications].reverse()) {
+        const key = formatMonthDay(app.appliedAt);
+        const current = dailyMap.get(key) ?? {
+          date: key,
+          applications: 0,
+          responses: 0,
+          interviews: 0,
+        };
+        current.applications += 1;
+        if (
+          app.status === "INTERVIEW" ||
+          app.status === "SUCCESSFUL" ||
+          app.status === "REJECTED" ||
+          Boolean(app.employerResponse)
+        ) {
+          current.responses += 1;
+        }
+        if (app.status === "INTERVIEW") {
+          current.interviews += 1;
+        }
+        dailyMap.set(key, current);
+      }
+
+      // Build weekly search series
+      const weeklyMap = new Map<
+        string,
+        { week: string; jobsFound: number; shortlisted: number; applied: number }
+      >();
+      for (const job of [...jobs].reverse()) {
+        const weekStart = new Date(job.postedAt);
+        weekStart.setDate(weekStart.getDate() - weekStart.getDay());
+        const key = formatMonthDay(weekStart);
+        const current = weeklyMap.get(key) ?? {
+          week: key,
+          jobsFound: 0,
+          shortlisted: 0,
+          applied: 0,
+        };
+        current.jobsFound += 1;
+        if (job.status === "SHORTLISTED") current.shortlisted += 1;
+        if (job.status === "APPLIED") current.applied += 1;
+        weeklyMap.set(key, current);
+      }
+
+      res.json({
+        success: true,
+        data: {
+          range,
+          metrics: {
+            totalJobsFound,
+            jobsDelta: `${jobs.filter((j) => j.status === "SHORTLISTED").length} shortlisted`,
+            totalApplications,
+            applicationsDelta: `${totalApplications} tracked`,
+            successfulApplications,
+            successfulDelta: `${pct(successfulApplications)} offer rate`,
+            pendingApplications,
+            pendingDelta: `${pct(pendingApplications)} awaiting`,
+            interviews,
+            interviewsDelta: `${pct(interviews)} in loop`,
+            rejections,
+            rejectionsDelta: `${pct(rejections)} closed`,
+            employerResponses,
+            responsesDelta: `${pct(employerResponses)} response rate`,
+          },
+          dailyActivity: Array.from(dailyMap.values()),
+          weeklySearch: Array.from(weeklyMap.values()),
+          jobs,
+          applications,
+          logs,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);

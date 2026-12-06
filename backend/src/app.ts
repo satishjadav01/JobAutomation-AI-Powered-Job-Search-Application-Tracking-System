@@ -1,0 +1,42 @@
+import cookieParser from "cookie-parser";
+import cors from "cors";
+import express from "express";
+import helmet from "helmet";
+import { env } from "./config/env";
+import { errorHandler, notFoundHandler } from "./middleware/error-handler";
+import { applicationsRouter } from "./routes/applications.routes";
+import { authRouter } from "./routes/auth.routes";
+import { dashboardRouter } from "./routes/dashboard.routes";
+import { emailsRouter } from "./routes/emails.routes";
+import { healthRouter } from "./routes/health.routes";
+import { jobsRouter } from "./routes/jobs.routes";
+import { notificationsRouter } from "./routes/notifications.routes";
+import { profileRouter } from "./routes/profile.routes";
+
+export function createApp() {
+  const app = express();
+
+  app.use(helmet());
+  app.use(
+    cors({
+      origin: env.CORS_ORIGIN.split(",").map((origin) => origin.trim()),
+      credentials: true,
+    })
+  );
+  app.use(express.json({ limit: "1mb" }));
+  app.use(cookieParser());
+
+  app.use("/api/health", healthRouter);
+  app.use("/api/auth", authRouter);
+  app.use("/api/profile", profileRouter);
+  app.use("/api/jobs", jobsRouter);
+  app.use("/api/applications", applicationsRouter);
+  app.use("/api/dashboard", dashboardRouter);
+  app.use("/api/notifications", notificationsRouter);
+  app.use("/api/emails", emailsRouter);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  return app;
+}
