@@ -5,12 +5,12 @@ export type WorkMode = "Remote" | "Hybrid" | "Onsite";
 export type JobOpeningStatus = "New" | "Shortlisted" | "Applied";
 
 export type ApplicationStatus =
-  | "Successful"
+  | "Successful"   
   | "Pending"
   | "Interview"
-  | "Rejected";
+  | "Rejected";   
 
-export type TimelineCategory =
+export type TimelineCategory =  
   | "Discovery"
   | "Application"
   | "Response"
