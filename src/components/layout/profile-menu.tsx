@@ -1,13 +1,16 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
+  BarChart3,
   FileText,
+  LogIn,
   LogOut,
   Settings,
-  User,
-  BarChart3,
+  UserPlus,
 } from "lucide-react";
+import { useAuth } from "@/components/providers/auth-provider";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,7 +23,47 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
+function getInitials(name: string): string {
+  return name
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+}
+
 export function ProfileMenu() {
+  const router = useRouter();
+  const { user, isLoading, logout } = useAuth();
+
+  if (!isLoading && !user) {
+    return (
+      <div className="flex items-center gap-1.5">
+        <Button variant="ghost" size="sm" asChild>
+          <Link href="/login">
+            <LogIn className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Sign In</span>
+          </Link>
+        </Button>
+        <Button size="sm" asChild className="hidden sm:inline-flex">
+          <Link href="/register">
+            <UserPlus className="h-3.5 w-3.5" />
+            Get Started
+          </Link>
+        </Button>
+      </div>
+    );
+  }
+
+  const displayName = user?.fullName ?? "Loading...";
+  const displayEmail = user?.email ?? "Workspace session";
+  const initials = user ? getInitials(user.fullName) : "JP";
+
+  const handleLogout = async () => {
+    await logout();
+    router.push("/login");
+  };
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -30,14 +73,14 @@ export function ProfileMenu() {
           aria-label="Open profile menu"
         >
           <Avatar className="h-7 w-7 border border-border">
-            <AvatarFallback>JP</AvatarFallback>
+            <AvatarFallback>{initials}</AvatarFallback>
           </Avatar>
           <div className="hidden flex-col items-start text-left md:flex">
             <span className="text-xs font-medium leading-none text-foreground">
-              Alex Morgan
+              {displayName}
             </span>
             <span className="mt-0.5 text-[11px] leading-none text-muted-foreground">
-              Pro Workspace
+              {user?.profile?.targetRole ?? "Pro Workspace"}
             </span>
           </div>
         </Button>
@@ -46,10 +89,10 @@ export function ProfileMenu() {
         <DropdownMenuLabel className="font-normal">
           <div className="flex flex-col space-y-1 py-0.5">
             <p className="text-sm font-medium leading-none text-foreground">
-              Alex Morgan
+              {displayName}
             </p>
             <p className="text-xs leading-none text-muted-foreground">
-              alex@jobpilot.ai
+              {displayEmail}
             </p>
           </div>
         </DropdownMenuLabel>
@@ -75,19 +118,12 @@ export function ProfileMenu() {
           </DropdownMenuItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem asChild>
-          <Link href="/settings">
-            <User className="h-4 w-4 text-muted-foreground" />
-            <span>Account Preferences</span>
-          </Link>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
         <DropdownMenuItem
-          disabled
-          className="text-muted-foreground"
+          onClick={() => void handleLogout()}
+          className="text-destructive focus:text-destructive"
         >
           <LogOut className="h-4 w-4" />
-          <span>Sign out (Auth not connected)</span>
+          <span>Sign out</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

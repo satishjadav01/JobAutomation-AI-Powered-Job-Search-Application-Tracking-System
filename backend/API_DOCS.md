@@ -1,0 +1,81 @@
+# JobPilot AI Backend API Documentation
+
+Base URL (direct Express): `http://127.0.0.1:4000/api`  
+Frontend Proxy URL (Next.js same-origin): `/api/*` -> forwarded server-side via `BACKEND_URL` (no secrets exposed to browser code).
+
+## Authentication & Security
+
+- Passwords are hashed using `bcryptjs` (12 salt rounds).
+- JWTs are signed with `JWT_SECRET` and issued both in an `httpOnly`, `SameSite=Lax` cookie (`jobpilot_token`) and in the JSON response (`data.token`).
+- Protected routes accept either the `httpOnly` cookie or `Authorization: Bearer <token>`.
+- `POST /api/auth/logout` clears the cookie and increments `User.tokenVersion` in PostgreSQL, immediately revoking active JWTs for that user.
+- All payloads, query parameters, and route parameters are validated with **Zod**.
+
+## Response Format
+
+Success:
+```json
+{
+  "success": true,
+  "data": {}
+}
+```
+
+Error:
+```json
+{
+  "success": false,
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed",
+    "details": []
+  }
+}
+```
+
+---
+
+## Endpoints
+
+### Health
+- `GET /api/health` — Public. Verifies Express + PostgreSQL connectivity (`SELECT 1`).
+
+### Auth
+- `POST /api/auth/register` — Public. Body: `{ fullName, email, password }`. Creates `User`, `UserProfile`, `AutomationSetting`, and welcome `Notification`. Returns `201`.
+- `POST /api/auth/login` — Public. Body: `{ email, password }`. Verifies password and returns `{ user, token }`.
+- `POST /api/auth/logout` — Clears auth cookie and revokes current session token (`tokenVersion += 1`).
+- `GET /api/auth/me` — Protected. Returns authenticated user, profile, settings, and unread notification count.
+
+### User Profile, Skills, Resumes & Settings (Protected)
+- `GET /api/profile` — Returns `user`, `profile`, `skills`, `resumes`, and `automationSettings`.
+- `PUT /api/profile` — Updates `fullName` and upserts `UserProfile` (`headline`, `location`, `targetRole`, `targetSalaryMin`, `targetSalaryMax`, `preferredWorkMode`, `bio`, `linkedinUrl`, `githubUrl`, `portfolioUrl`).
+- `POST /api/profile/skills` — Upserts a `Skill` (`{ name, category?, proficiency?, yearsExp? }`).
+- `DELETE /api/profile/skills/:skillId` — Deletes a `Skill` owned by the user.
+- `GET /api/profile/resumes` — Lists user's `Resume` records.
+- `POST /api/profile/resumes` — Creates a `Resume` (`{ title, fileName, fileUrl?, summary?, isPrimary? }`) and logs a `RESUME` entry.
+- `DELETE /api/profile/resumes/:resumeId` — Deletes a `Resume` owned by the user.
+- `GET /api/profile/settings` — Reads `AutomationSetting`.
+- `PUT /api/profile/settings` — Updates `AutomationSetting` flags and thresholds.
+
+### Jobs CRUD (Protected)
+- `GET /api/jobs?q=&workMode=REMOTE|HYBRID|ONSITE&status=NEW|SHORTLISTED|APPLIED|ARCHIVED&savedOnly=true|false&limit=50&offset=0`
+- `GET /api/jobs/:id` — Returns single job with `Company`, `JobMatch`, and `Application` records.
+- `POST /api/jobs` — Upserts `Company`, creates `Job`, optional `JobMatch`, and logs a `DISCOVERY` entry. Returns `201`.
+- `PATCH /api/jobs/:id` — Updates job fields, company, bookmark (`isSaved`), status, or `matchScore`.
+- `DELETE /api/jobs/:id` — Deletes job owned by user.
+
+### Applications CRUD (Protected)
+- `GET /api/applications?q=&status=DRAFT|PENDING|INTERVIEW|SUCCESSFUL|REJECTED&limit=50&offset=0`
+- `GET /api/applications/stats/summary` — Returns grouped counts across statuses and employer responses.
+- `GET /api/applications/:id` — Returns application with `Job`, `Company`, `Resume`, `ApplicationLog[]`, and `EmailMessage[]`.
+- `POST /api/applications` — Body: `{ jobId, resumeId?, status?, employerResponse?, notes?, appliedAt? }`. Updates job status to `APPLIED` and creates an `ApplicationLog`. Returns `201`.
+- `PATCH /api/applications/:id` — Updates application status/notes/response and logs status transitions to `ApplicationLog`.
+- `DELETE /api/applications/:id` — Deletes application owned by user.
+
+### Dashboard, Notifications & Emails (Protected)
+- `GET /api/dashboard/summary?range=7d|30d|90d|all` — Aggregates KPI stats, daily activity chart series, weekly search chart series, jobs, applications, and `ApplicationLog` timeline.
+- `GET /api/notifications` — Lists user notifications.
+- `PATCH /api/notifications/:id/read` — Marks single notification read.
+- `POST /api/notifications/read-all` — Marks all notifications read.
+- `GET /api/emails` — Lists `EmailMessage` records.
+- `POST /api/emails` — Records an `EmailMessage` (`{ applicationId?, sender, recipient, subject, bodyPreview, direction? }`).

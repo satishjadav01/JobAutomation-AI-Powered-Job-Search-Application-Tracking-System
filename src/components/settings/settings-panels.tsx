@@ -1,8 +1,10 @@
 "use client";
 
 import * as React from "react";
-import { Monitor, Moon, Sun } from "lucide-react";
+import Link from "next/link";
+import { Check, Loader2, Monitor, Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
+import { useAuth } from "@/components/providers/auth-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
+import { ApiError, apiRequest } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 
 const THEME_OPTIONS = [
@@ -25,15 +28,94 @@ const THEME_OPTIONS = [
   { value: "system", label: "System", icon: Monitor },
 ] as const;
 
+interface ProfilePayload {
+  user: { fullName: string; email: string };
+  profile: {
+    headline?: string | null;
+    location?: string | null;
+    targetRole?: string | null;
+  } | null;
+  automationSettings: {
+    compactDensity: boolean;
+    emailNotifications: boolean;
+    requireApprovalBeforeApply: boolean;
+  } | null;
+}
+
 export function SettingsPanels() {
   const { theme, setTheme } = useTheme();
+  const { user, refreshUser } = useAuth();
   const [mounted, setMounted] = React.useState(false);
+
+  const [fullName, setFullName] = React.useState("Alex Morgan");
+  const [email, setEmail] = React.useState("alex@jobpilot.ai");
+  const [targetRole, setTargetRole] = React.useState("");
+  const [location, setLocation] = React.useState("");
   const [compactDensity, setCompactDensity] = React.useState(false);
-  const [desktopAlerts, setDesktopAlerts] = React.useState(true);
+  const [emailNotifications, setEmailNotifications] = React.useState(true);
+  const [requireApproval, setRequireApproval] = React.useState(true);
+
+  const [saving, setSaving] = React.useState(false);
+  const [savedNotice, setSavedNotice] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     setMounted(true);
   }, []);
+
+  React.useEffect(() => {
+    if (!user) return;
+    apiRequest<ProfilePayload>("/profile")
+      .then((data) => {
+        setFullName(data.user.fullName);
+        setEmail(data.user.email);
+        setTargetRole(data.profile?.targetRole ?? "");
+        setLocation(data.profile?.location ?? "");
+        if (data.automationSettings) {
+          setCompactDensity(data.automationSettings.compactDensity);
+          setEmailNotifications(data.automationSettings.emailNotifications);
+          setRequireApproval(
+            data.automationSettings.requireApprovalBeforeApply
+          );
+        }
+      })
+      .catch(() => undefined);
+  }, [user]);
+
+  const handleSave = async () => {
+    if (!user) return;
+    setSaving(true);
+    setError(null);
+    setSavedNotice(null);
+    try {
+      await Promise.all([
+        apiRequest("/profile", {
+          method: "PUT",
+          body: JSON.stringify({
+            fullName,
+            targetRole: targetRole || undefined,
+            location: location || undefined,
+          }),
+        }),
+        apiRequest("/profile/settings", {
+          method: "PUT",
+          body: JSON.stringify({
+            compactDensity,
+            emailNotifications,
+            requireApprovalBeforeApply: requireApproval,
+          }),
+        }),
+      ]);
+      await refreshUser();
+      setSavedNotice("Saved to PostgreSQL");
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : "Failed to save preferences."
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
@@ -41,31 +123,55 @@ export function SettingsPanels() {
         <CardHeader>
           <CardTitle className="text-base">Profile & Workspace</CardTitle>
           <CardDescription>
-            Placeholder account fields ready to connect to your backend profile.
+            {user
+              ? "Changes persist directly to your UserProfile and AutomationSetting tables."
+              : "Sign in to persist profile and automation preferences to PostgreSQL."}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {error ? (
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {error}
+            </div>
+          ) : null}
+
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="full-name">Full Name</Label>
-              <Input id="full-name" defaultValue="Alex Morgan" />
+              <Input
+                id="full-name"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                disabled={!user}
+              />
             </div>
             <div className="space-y-2">
               <Label htmlFor="email">Email Address</Label>
-              <Input
-                id="email"
-                type="email"
-                defaultValue="alex@jobpilot.ai"
-              />
+              <Input id="email" type="email" value={email} disabled />
             </div>
           </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="target-role">Target Role</Label>
-            <Input
-              id="target-role"
-              placeholder="e.g. Senior Full-Stack Engineer"
-            />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="target-role">Target Role</Label>
+              <Input
+                id="target-role"
+                value={targetRole}
+                onChange={(e) => setTargetRole(e.target.value)}
+                placeholder="e.g. Senior Full-Stack Engineer"
+                disabled={!user}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="location">Preferred Location</Label>
+              <Input
+                id="location"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder="e.g. San Francisco, CA"
+                disabled={!user}
+              />
+            </div>
           </div>
 
           <Separator />
@@ -82,31 +188,77 @@ export function SettingsPanels() {
                 id="compact-mode"
                 checked={compactDensity}
                 onCheckedChange={setCompactDensity}
+                disabled={!user}
               />
             </div>
 
             <div className="flex items-center justify-between gap-4">
               <div className="space-y-0.5">
-                <Label htmlFor="workspace-alerts">Workspace notifications</Label>
+                <Label htmlFor="workspace-alerts">Email notifications</Label>
                 <p className="text-xs text-muted-foreground">
-                  Display status indicators in the header notification center.
+                  Receive workspace updates when employer replies arrive.
                 </p>
               </div>
               <Switch
                 id="workspace-alerts"
-                checked={desktopAlerts}
-                onCheckedChange={setDesktopAlerts}
+                checked={emailNotifications}
+                onCheckedChange={setEmailNotifications}
+                disabled={!user}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label htmlFor="approval-gate">
+                  Require manual approval before applying
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Keep outbound submissions manual until reviewed.
+                </p>
+              </div>
+              <Switch
+                id="approval-gate"
+                checked={requireApproval}
+                onCheckedChange={setRequireApproval}
+                disabled={!user}
               />
             </div>
           </div>
         </CardContent>
         <CardFooter className="justify-between border-t pt-4">
-          <p className="text-xs text-muted-foreground">
-            Persistence will be wired when API storage is added.
-          </p>
-          <Button size="sm" type="button" variant="secondary">
-            Save Preferences
-          </Button>
+          <div className="text-xs text-muted-foreground">
+            {savedNotice ? (
+              <span className="inline-flex items-center gap-1 text-emerald-500">
+                <Check className="h-3.5 w-3.5" />
+                {savedNotice}
+              </span>
+            ) : user ? (
+              "Connected to PostgreSQL"
+            ) : (
+              "Not signed in"
+            )}
+          </div>
+          {user ? (
+            <Button
+              size="sm"
+              type="button"
+              onClick={() => void handleSave()}
+              disabled={saving}
+            >
+              {saving ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Saving...
+                </>
+              ) : (
+                "Save Preferences"
+              )}
+            </Button>
+          ) : (
+            <Button size="sm" asChild>
+              <Link href="/login">Sign In to Save</Link>
+            </Button>
+          )}
         </CardFooter>
       </Card>
 

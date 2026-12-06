@@ -1,8 +1,10 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Calendar, Search, X } from "lucide-react";
+import { Calendar, Database, LogIn, Search, X } from "lucide-react";
+import { useAuth } from "@/components/providers/auth-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,18 +26,90 @@ import {
   RECENT_JOB_OPENINGS,
   WEEKLY_SEARCH_BY_RANGE,
 } from "@/data/dashboard-sample";
+import { apiRequest } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import type {
   ApplicationStatus,
+  AutomationEvent,
+  DailyActivityPoint,
+  DashboardMetrics,
   DateRangeKey,
+  JobOpening,
+  RecentApplication,
   TimelineCategory,
+  WeeklySearchPoint,
   WorkMode,
 } from "@/types/dashboard";
+
+interface BackendDashboardResponse {
+  range: DateRangeKey;
+  metrics: DashboardMetrics;
+  dailyActivity: DailyActivityPoint[];
+  weeklySearch: WeeklySearchPoint[];
+  jobs: {
+    id: string;
+    title: string;
+    location: string;
+    workMode: "REMOTE" | "HYBRID" | "ONSITE";
+    salaryDisplay?: string | null;
+    source: string;
+    status: "NEW" | "SHORTLISTED" | "APPLIED" | "ARCHIVED";
+    postedAt: string;
+    company: { name: string };
+    jobMatches: { matchScore: number }[];
+  }[];
+  applications: {
+    id: string;
+    status: "DRAFT" | "PENDING" | "INTERVIEW" | "SUCCESSFUL" | "REJECTED";
+    employerResponse?: string | null;
+    appliedAt: string;
+    job: { title: string; company: { name: string } };
+    resume?: { fileName: string } | null;
+  }[];
+  logs: {
+    id: string;
+    category: "DISCOVERY" | "APPLICATION" | "RESPONSE" | "RESUME" | "SYSTEM";
+    title: string;
+    description: string;
+    status: "COMPLETED" | "ACTIVE" | "ATTENTION";
+    createdAt: string;
+  }[];
+}
+
+function daysSince(iso: string): number {
+  const diff = Date.now() - new Date(iso).getTime();
+  return Math.max(0, Math.floor(diff / (1000 * 60 * 60 * 24)));
+}
+
+function mapWorkMode(mode: "REMOTE" | "HYBRID" | "ONSITE"): WorkMode {
+  if (mode === "HYBRID") return "Hybrid";
+  if (mode === "ONSITE") return "Onsite";
+  return "Remote";
+}
+
+function mapAppStatus(
+  status: "DRAFT" | "PENDING" | "INTERVIEW" | "SUCCESSFUL" | "REJECTED"
+): ApplicationStatus {
+  if (status === "SUCCESSFUL") return "Successful";
+  if (status === "INTERVIEW") return "Interview";
+  if (status === "REJECTED") return "Rejected";
+  return "Pending";
+}
+
+function mapLogCategory(
+  category: "DISCOVERY" | "APPLICATION" | "RESPONSE" | "RESUME" | "SYSTEM"
+): TimelineCategory {
+  if (category === "DISCOVERY") return "Discovery";
+  if (category === "RESPONSE") return "Response";
+  if (category === "RESUME") return "Resume";
+  return "Application";
+}
 
 export function DashboardView() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const urlQuery = searchParams.get("q") ?? "";
+  const { user, isLoading: authLoading } = useAuth();
 
   const [dateRange, setDateRange] = React.useState<DateRangeKey>("30d");
   const [searchQuery, setSearchQuery] = React.useState(urlQuery);
@@ -48,11 +122,34 @@ export function DashboardView() {
   const [timelineCategory, setTimelineCategory] = React.useState<
     TimelineCategory | "All"
   >("All");
+  const [liveData, setLiveData] =
+    React.useState<BackendDashboardResponse | null>(null);
 
-  // Keep local search synced when user searches from the global header
   React.useEffect(() => {
     setSearchQuery(urlQuery);
   }, [urlQuery]);
+
+  React.useEffect(() => {
+    if (!user) {
+      setLiveData(null);
+      return;
+    }
+
+    let cancelled = false;
+    apiRequest<BackendDashboardResponse>(
+      `/dashboard/summary?range=${dateRange}`
+    )
+      .then((res) => {
+        if (!cancelled) setLiveData(res);
+      })
+      .catch(() => {
+        if (!cancelled) setLiveData(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, dateRange]);
 
   const activeRangeOption =
     DATE_RANGE_OPTIONS.find((item) => item.key === dateRange) ??
@@ -60,9 +157,72 @@ export function DashboardView() {
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
+  const sourceJobs: JobOpening[] = React.useMemo(() => {
+    if (!liveData) return RECENT_JOB_OPENINGS;
+    return liveData.jobs.map((job) => ({
+      id: job.id,
+      title: job.title,
+      company: job.company.name,
+      location: job.location,
+      workMode: mapWorkMode(job.workMode),
+      salary: job.salaryDisplay ?? "Not listed",
+      matchScore: job.jobMatches[0]?.matchScore ?? 85,
+      source: job.source,
+      status:
+        job.status === "APPLIED"
+          ? "Applied"
+          : job.status === "SHORTLISTED"
+            ? "Shortlisted"
+            : "New",
+      postedAt: new Date(job.postedAt).toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      }),
+      daysAgo: daysSince(job.postedAt),
+    }));
+  }, [liveData]);
+
+  const sourceApplications: RecentApplication[] = React.useMemo(() => {
+    if (!liveData) return RECENT_APPLICATIONS;
+    return liveData.applications.map((app) => ({
+      id: app.id,
+      role: app.job.title,
+      company: app.job.company.name,
+      resumeVersion: app.resume?.fileName ?? "Default_Resume.pdf",
+      status: mapAppStatus(app.status),
+      employerResponse: app.employerResponse ?? "Awaiting update",
+      appliedAt: new Date(app.appliedAt).toLocaleDateString("en-US", {
+        month: "short",
+        day: "2-digit",
+      }),
+      daysAgo: daysSince(app.appliedAt),
+    }));
+  }, [liveData]);
+
+  const sourceTimeline: AutomationEvent[] = React.useMemo(() => {
+    if (!liveData) return AUTOMATION_TIMELINE;
+    return liveData.logs.map((evt) => ({
+      id: evt.id,
+      title: evt.title,
+      description: evt.description,
+      category: mapLogCategory(evt.category),
+      status:
+        evt.status === "ATTENTION"
+          ? "attention"
+          : evt.status === "ACTIVE"
+            ? "active"
+            : "completed",
+      timestamp: new Date(evt.createdAt).toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      }),
+      daysAgo: daysSince(evt.createdAt),
+    }));
+  }, [liveData]);
+
   const filteredJobs = React.useMemo(() => {
-    return RECENT_JOB_OPENINGS.filter((job) => {
-      if (job.daysAgo > activeRangeOption.maxDays) return false;
+    return sourceJobs.filter((job) => {
+      if (!liveData && job.daysAgo > activeRangeOption.maxDays) return false;
       if (workModeFilter !== "All" && job.workMode !== workModeFilter) {
         return false;
       }
@@ -73,11 +233,11 @@ export function DashboardView() {
       }
       return true;
     });
-  }, [activeRangeOption.maxDays, workModeFilter, normalizedQuery]);
+  }, [sourceJobs, liveData, activeRangeOption.maxDays, workModeFilter, normalizedQuery]);
 
   const filteredApplications = React.useMemo(() => {
-    return RECENT_APPLICATIONS.filter((app) => {
-      if (app.daysAgo > activeRangeOption.maxDays) return false;
+    return sourceApplications.filter((app) => {
+      if (!liveData && app.daysAgo > activeRangeOption.maxDays) return false;
       if (statusFilter !== "All" && app.status !== statusFilter) {
         return false;
       }
@@ -88,11 +248,17 @@ export function DashboardView() {
       }
       return true;
     });
-  }, [activeRangeOption.maxDays, statusFilter, normalizedQuery]);
+  }, [
+    sourceApplications,
+    liveData,
+    activeRangeOption.maxDays,
+    statusFilter,
+    normalizedQuery,
+  ]);
 
   const filteredTimeline = React.useMemo(() => {
-    return AUTOMATION_TIMELINE.filter((evt) => {
-      if (evt.daysAgo > activeRangeOption.maxDays) return false;
+    return sourceTimeline.filter((evt) => {
+      if (!liveData && evt.daysAgo > activeRangeOption.maxDays) return false;
       if (timelineCategory !== "All" && evt.category !== timelineCategory) {
         return false;
       }
@@ -103,7 +269,13 @@ export function DashboardView() {
       }
       return true;
     });
-  }, [activeRangeOption.maxDays, timelineCategory, normalizedQuery]);
+  }, [
+    sourceTimeline,
+    liveData,
+    activeRangeOption.maxDays,
+    timelineCategory,
+    normalizedQuery,
+  ]);
 
   const hasActiveFilters =
     normalizedQuery.length > 0 ||
@@ -140,17 +312,51 @@ export function DashboardView() {
     URL.revokeObjectURL(url);
   };
 
-  const metrics = METRICS_BY_RANGE[dateRange];
-  const dailyActivity = DAILY_ACTIVITY_BY_RANGE[dateRange];
-  const weeklySearch = WEEKLY_SEARCH_BY_RANGE[dateRange];
+  const metrics = liveData ? liveData.metrics : METRICS_BY_RANGE[dateRange];
+  const dailyActivity =
+    liveData && liveData.dailyActivity.length > 0
+      ? liveData.dailyActivity
+      : DAILY_ACTIVITY_BY_RANGE[dateRange];
+  const weeklySearch =
+    liveData && liveData.weeklySearch.length > 0
+      ? liveData.weeklySearch
+      : WEEKLY_SEARCH_BY_RANGE[dateRange];
 
   return (
     <div className="space-y-6">
+      {!authLoading && !user ? (
+        <div className="flex flex-col gap-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2.5 text-xs">
+            <Database className="h-4 w-4 shrink-0 text-primary" />
+            <span className="text-foreground">
+              Viewing UI demo metrics. Sign in to load and persist your live
+              PostgreSQL workspace data.
+            </span>
+          </div>
+          <Button size="sm" variant="default" asChild>
+            <Link href="/login">
+              <LogIn className="h-3.5 w-3.5" />
+              Sign In
+            </Link>
+          </Button>
+        </div>
+      ) : null}
+
       {/* Header + Date Range & Search Controls */}
       <div className="flex flex-col gap-4 border-b pb-5 lg:flex-row lg:items-end lg:justify-between">
         <PageHeader
           title="Dashboard"
           description="Monitor job discovery, outbound applications, employer responses, and pipeline velocity."
+          actions={
+            user ? (
+              <Badge variant="success" className="gap-1.5">
+                <Database className="h-3 w-3" />
+                PostgreSQL Live
+              </Badge>
+            ) : (
+              <Badge variant="outline">Demo Preview</Badge>
+            )
+          }
         />
 
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
