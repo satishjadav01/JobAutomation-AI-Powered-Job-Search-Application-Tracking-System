@@ -6,11 +6,16 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
+  ExternalLink,
+  Eye,
+  EyeOff,
   Inbox,
+  KeyRound,
   Loader2,
   LogIn,
   Mail,
   MailCheck,
+  Plug,
   RefreshCw,
   Save,
   Search,
@@ -35,6 +40,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError, apiRequest } from "@/lib/api-client";
@@ -127,7 +140,9 @@ interface EmailStats {
 
 interface GmailStatus {
   oauthConfigured: boolean;
+  appPasswordSupported?: boolean;
   connected: boolean;
+  authMethod?: "OAUTH" | "APP_PASSWORD" | null;
   gmailAddress: string | null;
   scope: string | null;
   lastSyncedAt: string | null;
@@ -166,6 +181,16 @@ export function EmailsView() {
   const [sendingReply, setSendingReply] = React.useState(false);
   const [banner, setBanner] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+
+  const [connectModalOpen, setConnectModalOpen] = React.useState(false);
+  const [gmailInput, setGmailInput] = React.useState("");
+  const [appPasswordInput, setAppPasswordInput] = React.useState("");
+  const [showAppPassword, setShowAppPassword] = React.useState(false);
+  const [syncOnConnect, setSyncOnConnect] = React.useState(true);
+  const [connectingDirect, setConnectingDirect] = React.useState(false);
+  const [connectModalError, setConnectModalError] = React.useState<
+    string | null
+  >(null);
 
   const loadEmails = React.useCallback(async () => {
     if (!user) return;
@@ -216,25 +241,102 @@ export function EmailsView() {
     setApprovalChecked(false);
   }, [selectedEmail]);
 
-  const handleConnectGmail = async () => {
+  const openConnectModal = () => {
+    setConnectModalError(null);
+    setAppPasswordInput("");
+    setShowAppPassword(false);
+    if (!gmailInput && user?.email?.toLowerCase().endsWith("@gmail.com")) {
+      setGmailInput(user.email);
+    }
+    setConnectModalOpen(true);
+  };
+
+  const handleDirectConnectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setConnectModalError(null);
+    setError(null);
+    setBanner(null);
+    setConnectingDirect(true);
+
+    try {
+      const res = await apiRequest<{
+        gmail: GmailStatus;
+        stats: EmailStats;
+      }>("/emails/connect/app-password", {
+        method: "POST",
+        body: JSON.stringify({
+          gmailAddress: gmailInput.trim(),
+          appPassword: appPasswordInput.trim(),
+        }),
+      });
+
+      setGmail(res.gmail);
+      setStats(res.stats);
+      setAppPasswordInput("");
+      setConnectModalOpen(false);
+
+      if (syncOnConnect) {
+        setSyncing(true);
+        try {
+          const syncRes = await apiRequest<{
+            syncedCount: number;
+            skippedDuplicates: number;
+            autoUpdatedApplications: number;
+          }>("/emails/sync", { method: "POST" });
+          setBanner(
+            `Connected ${res.gmail.gmailAddress} and synced ${syncRes.syncedCount} emails (${syncRes.autoUpdatedApplications} application statuses updated).`
+          );
+        } catch (syncErr) {
+          setBanner(
+            `Connected ${res.gmail.gmailAddress} directly! Click Sync Gmail to fetch emails.`
+          );
+          setError(
+            syncErr instanceof ApiError
+              ? syncErr.message
+              : "Connected Gmail, but initial inbox sync failed."
+          );
+        } finally {
+          setSyncing(false);
+        }
+      } else {
+        setBanner(
+          `Connected ${res.gmail.gmailAddress} directly via encrypted App Password.`
+        );
+      }
+
+      await Promise.all([loadEmails(), refreshUser()]);
+    } catch (err) {
+      setConnectModalError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to connect Gmail with App Password."
+      );
+    } finally {
+      setConnectingDirect(false);
+    }
+  };
+
+  const handleConnectGmailOAuth = async () => {
+    setConnectModalError(null);
     setError(null);
     try {
       const res = await apiRequest<{ authUrl: string }>("/emails/oauth/url");
       window.location.href = res.authUrl;
     } catch (err) {
-      setError(
+      const msg =
         err instanceof ApiError
           ? err.message
-          : "Unable to initiate Gmail OAuth 2.0."
-      );
+          : "Unable to initiate Gmail OAuth 2.0.";
+      setConnectModalError(msg);
+      setError(msg);
     }
   };
 
   const handleDisconnectGmail = async () => {
     setError(null);
     try {
-      await apiRequest("/emails/oauth/disconnect", { method: "DELETE" });
-      setBanner("Disconnected Gmail OAuth 2.0 session.");
+      await apiRequest("/emails/disconnect", { method: "DELETE" });
+      setBanner("Disconnected Gmail account.");
       await loadEmails();
     } catch (err) {
       setError(
@@ -342,7 +444,7 @@ export function EmailsView() {
     <div className="space-y-6">
       <PageHeader
         title="Employer Emails & Gmail Sync"
-        description="Detect interview invitations, assessments, confirmations, rejections, and offers via Gmail OAuth 2.0."
+        description="Connect Gmail directly to detect interview invitations, assessments, confirmations, rejections, and offers."
         actions={
           !authLoading && !user ? (
             <Button size="sm" asChild>
@@ -380,9 +482,9 @@ export function EmailsView() {
                   </Button>
                 </>
               ) : (
-                <Button size="sm" onClick={() => void handleConnectGmail()}>
-                  <Mail className="h-4 w-4" />
-                  Connect Gmail (OAuth 2.0)
+                <Button size="sm" onClick={openConnectModal}>
+                  <Plug className="h-4 w-4" />
+                  Connect Gmail
                 </Button>
               )}
             </div>
@@ -426,7 +528,7 @@ export function EmailsView() {
         />
       ) : (
         <>
-          {/* OAuth Connection & Security Status */}
+          {/* Gmail Connection & Security Status */}
           <Card>
             <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-3">
@@ -436,37 +538,38 @@ export function EmailsView() {
                 <div className="space-y-0.5 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-foreground">
-                      Gmail OAuth 2.0 Integration
+                      Gmail Plugin Connector
                     </span>
                     <Badge
-                      variant={
-                        gmail?.connected
-                          ? "success"
-                          : gmail?.oauthConfigured
-                            ? "secondary"
-                            : "warning"
-                      }
+                      variant={gmail?.connected ? "success" : "secondary"}
                     >
                       {gmail?.connected
-                        ? `Connected (${gmail.gmailAddress ?? "Authorized"})`
-                        : gmail?.oauthConfigured
-                          ? "Ready to Connect"
-                          : "OAuth Credentials Unavailable"}
+                        ? gmail.authMethod === "APP_PASSWORD"
+                          ? `Connected via Direct App Password (${gmail.gmailAddress ?? "Verified"})`
+                          : `Connected via OAuth 2.0 (${gmail.gmailAddress ?? "Authorized"})`
+                        : "Ready to Connect (No Google Cloud Setup Needed)"}
                     </Badge>
                   </div>
                   <p className="text-muted-foreground">
                     {gmail?.connected
-                      ? `Minimum scopes (${gmail.scope}). Tokens encrypted at rest; replies never sent without your approval.`
-                      : gmail?.reason ??
-                        "Requests minimum Gmail scopes (gmail.readonly + gmail.send). Replies require explicit approval."}
+                      ? `Mode: ${gmail.scope}. Credentials encrypted at rest (AES-256-GCM); replies are never sent without your approval.`
+                      : "Connect directly with your Gmail address and a 16-character Google App Password to sync employer responses and send approved replies."}
                   </p>
                 </div>
               </div>
-              {gmail?.lastSyncedAt ? (
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  Last synced: {new Date(gmail.lastSyncedAt).toLocaleString()}
-                </span>
-              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                {gmail?.lastSyncedAt ? (
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    Last synced: {new Date(gmail.lastSyncedAt).toLocaleString()}
+                  </span>
+                ) : null}
+                {!gmail?.connected ? (
+                  <Button size="sm" variant="outline" onClick={openConnectModal}>
+                    <Plug className="h-3.5 w-3.5" />
+                    Connect Gmail
+                  </Button>
+                ) : null}
+              </div>
             </CardContent>
           </Card>
 
@@ -738,7 +841,7 @@ export function EmailsView() {
                       />
                       <span>
                         I have reviewed this reply and explicitly approve
-                        sending it via Gmail API.
+                        sending it from my connected Gmail account.
                       </span>
                     </label>
                   </CardContent>
@@ -789,6 +892,168 @@ export function EmailsView() {
           </div>
         </>
       )}
+
+      {/* ChatGPT-style Direct Connect Gmail Modal */}
+      <Dialog open={connectModalOpen} onOpenChange={setConnectModalOpen}>
+        <DialogContent className="sm:max-w-[460px]">
+          <DialogHeader>
+            <div className="mb-1 flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border bg-primary/10 text-primary">
+                <Mail className="h-5 w-5" />
+              </div>
+              <div>
+                <DialogTitle>Connect Gmail</DialogTitle>
+                <DialogDescription className="mt-0.5 text-xs">
+                  Direct IMAP + SMTP plugin connection — no Google Cloud Console needed.
+                </DialogDescription>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <form onSubmit={(e) => void handleDirectConnectSubmit(e)} className="space-y-4">
+            {connectModalError ? (
+              <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{connectModalError}</span>
+              </div>
+            ) : null}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="connect-gmail-address">Gmail Address</Label>
+              <Input
+                id="connect-gmail-address"
+                type="email"
+                required
+                autoComplete="email"
+                placeholder="yourname@gmail.com"
+                value={gmailInput}
+                onChange={(e) => setGmailInput(e.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="connect-gmail-app-password">
+                  Google App Password
+                </Label>
+                <a
+                  href="https://myaccount.google.com/apppasswords"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                >
+                  Create App Password
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+              <div className="relative">
+                <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  id="connect-gmail-app-password"
+                  type={showAppPassword ? "text" : "password"}
+                  required
+                  autoComplete="off"
+                  placeholder="xxxx xxxx xxxx xxxx"
+                  value={appPasswordInput}
+                  onChange={(e) => setAppPasswordInput(e.target.value)}
+                  className="pl-9 pr-9 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAppPassword((v) => !v)}
+                  aria-label={showAppPassword ? "Hide app password" : "Show app password"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                >
+                  {showAppPassword ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-xl border bg-muted/30 p-3 text-[11px] leading-relaxed text-muted-foreground">
+              <p className="font-medium text-foreground">Quick 3-step setup:</p>
+              <ol className="mt-1 list-inside list-decimal space-y-0.5">
+                <li>
+                  Ensure <strong>2-Step Verification</strong> is enabled in your Google Account.
+                </li>
+                <li>
+                  Open{" "}
+                  <a
+                    href="https://myaccount.google.com/apppasswords"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-primary underline"
+                  >
+                    myaccount.google.com/apppasswords
+                  </a>{" "}
+                  and create an app named <strong>JobPilot AI</strong>.
+                </li>
+                <li>
+                  Paste the 16-character password above. It is verified live and encrypted with AES-256-GCM.
+                </li>
+              </ol>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-foreground">
+              <input
+                type="checkbox"
+                checked={syncOnConnect}
+                onChange={(e) => setSyncOnConnect(e.target.checked)}
+                className="rounded border-input"
+              />
+              <span>Sync recent inbox messages immediately after connecting</span>
+            </label>
+
+            <DialogFooter className="gap-2 pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setConnectModalOpen(false)}
+                disabled={connectingDirect}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={
+                  connectingDirect ||
+                  !gmailInput.trim() ||
+                  appPasswordInput.trim().length < 8
+                }
+              >
+                {connectingDirect ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Verifying IMAP & SMTP...
+                  </>
+                ) : (
+                  <>
+                    <Plug className="h-4 w-4" />
+                    Verify & Connect Gmail
+                  </>
+                )}
+              </Button>
+            </DialogFooter>
+
+            {gmail?.oauthConfigured ? (
+              <div className="border-t pt-3">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="w-full text-xs text-muted-foreground"
+                  onClick={() => void handleConnectGmailOAuth()}
+                >
+                  Or connect using Google OAuth 2.0
+                </Button>
+              </div>
+            ) : null}
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

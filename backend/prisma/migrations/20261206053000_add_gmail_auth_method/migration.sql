@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "GmailConnection" ADD COLUMN IF NOT EXISTS "authMethod" TEXT NOT NULL DEFAULT 'OAUTH';

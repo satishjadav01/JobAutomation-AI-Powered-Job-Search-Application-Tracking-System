@@ -1,0 +1,251 @@
+import { ImapFlow } from "imapflow";
+import { simpleParser } from "mailparser";
+import nodemailer from "nodemailer";
+import { AppError, BadRequestError } from "../../lib/errors";
+
+export interface FetchedImapEmail {
+  externalMessageId: string;
+  threadId?: string;
+  sender: string;
+  recipient: string;
+  subject: string;
+  bodyPreview: string;
+  receivedAt: Date;
+}
+
+export interface SendSmtpReplyParams {
+  gmailAddress: string;
+  appPassword: string;
+  to: string;
+  subject: string;
+  text: string;
+  inReplyTo?: string;
+}
+
+export interface AppPasswordTransport {
+  verifyCredentials(params: {
+    gmailAddress: string;
+    appPassword: string;
+  }): Promise<void>;
+  fetchRecentInboxMessages(params: {
+    gmailAddress: string;
+    appPassword: string;
+    maxResults: number;
+  }): Promise<FetchedImapEmail[]>;
+  sendReply(params: SendSmtpReplyParams): Promise<{ messageId?: string }>;
+}
+
+export function normalizeAppPassword(raw: string): string {
+  return raw.replace(/\s+/g, "").trim();
+}
+
+function stripHtmlTags(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function mapGmailAuthError(err: unknown, context: "verify" | "sync" | "send"): AppError {
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const lower = rawMessage.toLowerCase();
+
+  if (
+    lower.includes("invalid credentials") ||
+    lower.includes("application-specific password") ||
+    lower.includes("username and password not accepted") ||
+    lower.includes("authentication failed") ||
+    lower.includes("badcredentials") ||
+    lower.includes("eauth")
+  ) {
+    return new AppError(
+      "Gmail rejected your email or App Password. Ensure 2-Step Verification is enabled and use a 16-character Google App Password (not your regular Gmail password).",
+      401,
+      "GMAIL_APP_PASSWORD_INVALID"
+    );
+  }
+
+  if (lower.includes("enotfound") || lower.includes("etimedout") || lower.includes("econnrefused")) {
+    return new AppError(
+      "Could not reach Gmail IMAP/SMTP servers. Check your internet connection and try again.",
+      502,
+      "GMAIL_NETWORK_ERROR"
+    );
+  }
+
+  const prefix =
+    context === "verify"
+      ? "Failed to verify Gmail App Password"
+      : context === "sync"
+        ? "Failed to sync Gmail inbox via IMAP"
+        : "Failed to send approved reply via Gmail SMTP";
+
+  return new AppError(`${prefix}: ${rawMessage.slice(0, 200)}`, 502, "GMAIL_IMAP_SMTP_ERROR");
+}
+
+function createSmtpTransporter(gmailAddress: string, appPassword: string) {
+  return nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    connectionTimeout: 15_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
+    auth: {
+      user: gmailAddress,
+      pass: appPassword,
+    },
+  });
+}
+
+function createImapClient(gmailAddress: string, appPassword: string) {
+  return new ImapFlow({
+    host: "imap.gmail.com",
+    port: 993,
+    secure: true,
+    logger: false,
+    connectionTimeout: 15_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 20_000,
+    auth: {
+      user: gmailAddress,
+      pass: appPassword,
+    },
+  });
+}
+
+const defaultTransport: AppPasswordTransport = {
+  async verifyCredentials({ gmailAddress, appPassword }) {
+    const cleanPassword = normalizeAppPassword(appPassword);
+    if (cleanPassword.length < 8) {
+      throw new BadRequestError(
+        "Enter a valid Google App Password (typically 16 characters)."
+      );
+    }
+
+    const imap = createImapClient(gmailAddress, cleanPassword);
+    try {
+      await imap.connect();
+      await imap.logout().catch(() => {});
+    } catch (err) {
+      await imap.close();
+      throw mapGmailAuthError(err, "verify");
+    }
+
+    const smtp = createSmtpTransporter(gmailAddress, cleanPassword);
+    try {
+      await smtp.verify();
+    } catch (err) {
+      throw mapGmailAuthError(err, "verify");
+    } finally {
+      smtp.close();
+    }
+  },
+
+  async fetchRecentInboxMessages({ gmailAddress, appPassword, maxResults }) {
+    const cleanPassword = normalizeAppPassword(appPassword);
+    const imap = createImapClient(gmailAddress, cleanPassword);
+
+    try {
+      await imap.connect();
+      const lock = await imap.getMailboxLock("INBOX");
+
+      try {
+        const allUids = await imap.search({ all: true }, { uid: true });
+        if (!allUids || allUids.length === 0) {
+          return [];
+        }
+
+        const recentUids = allUids.slice(-maxResults).reverse();
+        const results: FetchedImapEmail[] = [];
+
+        for await (const msg of imap.fetch(
+          recentUids,
+          { uid: true, source: true, internalDate: true },
+          { uid: true }
+        )) {
+          if (!msg.source) continue;
+          const parsed = await simpleParser(msg.source);
+
+          const sender =
+            parsed.from?.value?.[0]?.address ??
+            parsed.from?.text ??
+            "unknown@employer.com";
+
+          const toField = parsed.to;
+          let recipient = gmailAddress;
+          if (toField && !Array.isArray(toField)) {
+            recipient = toField.value?.[0]?.address ?? toField.text ?? gmailAddress;
+          } else if (Array.isArray(toField) && toField[0]) {
+            recipient = toField[0].value?.[0]?.address ?? toField[0].text ?? gmailAddress;
+          }
+
+          const rawText =
+            parsed.text?.trim() ||
+            (typeof parsed.html === "string" ? stripHtmlTags(parsed.html) : "");
+
+          const referenceId = Array.isArray(parsed.references)
+            ? parsed.references[0]
+            : parsed.references;
+
+          results.push({
+            externalMessageId: parsed.messageId ?? `imap-uid-${msg.uid}`,
+            threadId: parsed.inReplyTo ?? referenceId ?? parsed.messageId ?? undefined,
+            sender,
+            recipient,
+            subject: parsed.subject?.trim() || "(No Subject)",
+            bodyPreview: rawText.slice(0, 3500) || "(Empty message body)",
+            receivedAt:
+              parsed.date ??
+              (msg.internalDate instanceof Date ? msg.internalDate : new Date()),
+          });
+        }
+
+        return results;
+      } finally {
+        lock.release();
+      }
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw mapGmailAuthError(err, "sync");
+    } finally {
+      await imap.logout().catch(() => {});
+    }
+  },
+
+  async sendReply({ gmailAddress, appPassword, to, subject, text, inReplyTo }) {
+    const cleanPassword = normalizeAppPassword(appPassword);
+    const smtp = createSmtpTransporter(gmailAddress, cleanPassword);
+
+    try {
+      const info = await smtp.sendMail({
+        from: gmailAddress,
+        to,
+        subject,
+        text,
+        ...(inReplyTo && inReplyTo.includes("@")
+          ? { inReplyTo, references: inReplyTo }
+          : {}),
+      });
+      return { messageId: info.messageId };
+    } catch (err) {
+      throw mapGmailAuthError(err, "send");
+    } finally {
+      smtp.close();
+    }
+  },
+};
+
+let activeTransport: AppPasswordTransport = defaultTransport;
+
+export function getAppPasswordTransport(): AppPasswordTransport {
+  return activeTransport;
+}
+
+export function setAppPasswordTransportForTests(
+  transport: AppPasswordTransport | null
+): void {
+  activeTransport = transport ?? defaultTransport;
+}

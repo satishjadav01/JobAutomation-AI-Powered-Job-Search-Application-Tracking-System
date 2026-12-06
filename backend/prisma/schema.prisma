@@ -318,6 +318,7 @@ model EmailMessage {
 model GmailConnection {
   id                    String    @id @default(cuid())
   userId                String    @unique
+  authMethod            String    @default("OAUTH")
   gmailAddress          String?
   encryptedAccessToken  String
   encryptedRefreshToken String?

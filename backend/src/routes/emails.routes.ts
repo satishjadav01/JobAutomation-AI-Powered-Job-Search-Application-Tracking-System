@@ -8,6 +8,7 @@ import { requireAuth } from "../middleware/auth";
 import { validate } from "../middleware/validate";
 import {
   buildGmailAuthUrl,
+  connectGmailWithAppPassword,
   getEmailDashboardStats,
   getGmailOAuthStatus,
   handleGmailOAuthCallback,
@@ -48,6 +49,15 @@ const updateReplyDraftSchema = z.object({
 const sendReplySchema = z.object({
   approved: z.boolean(),
   replyText: z.string().trim().min(1).max(10000).optional(),
+});
+
+const connectAppPasswordSchema = z.object({
+  gmailAddress: z.string().trim().email("Enter a valid Gmail address"),
+  appPassword: z
+    .string()
+    .trim()
+    .min(8, "Enter your 16-character Google App Password")
+    .max(64),
 });
 
 // Public OAuth 2.0 callback verified via signed state JWT
@@ -117,7 +127,52 @@ emailsRouter.get("/oauth/url", async (req, res, next) => {
   }
 });
 
+emailsRouter.post(
+  "/connect/app-password",
+  validate({ body: connectAppPasswordSchema }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { gmailAddress, appPassword } = req.validated!.body as z.infer<
+        typeof connectAppPasswordSchema
+      >;
+
+      await connectGmailWithAppPassword({
+        userId,
+        gmailAddress,
+        appPassword,
+      });
+
+      const [gmail, stats] = await Promise.all([
+        getGmailOAuthStatus(userId),
+        getEmailDashboardStats(userId),
+      ]);
+
+      res.json({
+        success: true,
+        data: { gmail, stats },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 emailsRouter.delete("/oauth/disconnect", async (req, res, next) => {
+  try {
+    await prisma.gmailConnection.deleteMany({
+      where: { userId: req.user!.id },
+    });
+    res.json({
+      success: true,
+      data: { disconnected: true },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+emailsRouter.delete("/disconnect", async (req, res, next) => {
   try {
     await prisma.gmailConnection.deleteMany({
       where: { userId: req.user!.id },

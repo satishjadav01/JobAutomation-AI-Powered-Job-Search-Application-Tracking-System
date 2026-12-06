@@ -9,6 +9,10 @@ import {
   generateSuggestedReply,
   matchEmailToApplication,
 } from "./email-classifier";
+import {
+  getAppPasswordTransport,
+  normalizeAppPassword,
+} from "./imap-smtp";
 
 const GMAIL_MIN_SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
@@ -19,7 +23,9 @@ const CONFIDENT_MATCH_THRESHOLD = 0.7;
 
 export interface GmailStatusSummary {
   oauthConfigured: boolean;
+  appPasswordSupported: boolean;
   connected: boolean;
+  authMethod: "OAUTH" | "APP_PASSWORD" | null;
   gmailAddress: string | null;
   scope: string | null;
   lastSyncedAt: Date | null;
@@ -49,6 +55,7 @@ export async function getGmailOAuthStatus(
   const connection = await prisma.gmailConnection.findUnique({
     where: { userId },
     select: {
+      authMethod: true,
       gmailAddress: true,
       scope: true,
       lastSyncedAt: true,
@@ -56,10 +63,17 @@ export async function getGmailOAuthStatus(
   });
 
   const oauthConfigured = isOAuthConfigured();
+  const authMethod = connection
+    ? connection.authMethod === "APP_PASSWORD"
+      ? "APP_PASSWORD"
+      : "OAUTH"
+    : null;
 
   return {
     oauthConfigured,
+    appPasswordSupported: true,
     connected: Boolean(connection),
+    authMethod,
     gmailAddress: connection?.gmailAddress ?? null,
     scope: connection?.scope ?? null,
     lastSyncedAt: connection?.lastSyncedAt ?? null,
@@ -67,7 +81,7 @@ export async function getGmailOAuthStatus(
       ? {}
       : {
           reason:
-            "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not configured in backend/.env.",
+            "OAuth credentials are not set in backend/.env — use Direct Connect with a Gmail App Password (no Google Cloud Console needed).",
         }),
   };
 }
@@ -182,6 +196,7 @@ export async function handleGmailOAuthCallback(params: {
   await prisma.gmailConnection.upsert({
     where: { userId },
     update: {
+      authMethod: "OAUTH",
       gmailAddress,
       encryptedAccessToken: encryptSecret(tokenJson.access_token),
       ...(tokenJson.refresh_token
@@ -194,6 +209,7 @@ export async function handleGmailOAuthCallback(params: {
     },
     create: {
       userId,
+      authMethod: "OAUTH",
       gmailAddress,
       encryptedAccessToken: encryptSecret(tokenJson.access_token),
       encryptedRefreshToken: tokenJson.refresh_token
@@ -216,6 +232,64 @@ export async function handleGmailOAuthCallback(params: {
   });
 
   return { userId, gmailAddress };
+}
+
+export async function connectGmailWithAppPassword(params: {
+  userId: string;
+  gmailAddress: string;
+  appPassword: string;
+}): Promise<{ userId: string; gmailAddress: string; authMethod: "APP_PASSWORD" }> {
+  const normalizedAddress = params.gmailAddress.trim().toLowerCase();
+  const cleanPassword = normalizeAppPassword(params.appPassword);
+
+  if (cleanPassword.length < 8) {
+    throw new BadRequestError(
+      "Enter a valid 16-character Google App Password."
+    );
+  }
+
+  await getAppPasswordTransport().verifyCredentials({
+    gmailAddress: normalizedAddress,
+    appPassword: cleanPassword,
+  });
+
+  const encrypted = encryptSecret(cleanPassword);
+
+  await prisma.gmailConnection.upsert({
+    where: { userId: params.userId },
+    update: {
+      authMethod: "APP_PASSWORD",
+      gmailAddress: normalizedAddress,
+      encryptedAccessToken: encrypted,
+      encryptedRefreshToken: null,
+      scope: "IMAP + SMTP (App Password)",
+      expiresAt: null,
+    },
+    create: {
+      userId: params.userId,
+      authMethod: "APP_PASSWORD",
+      gmailAddress: normalizedAddress,
+      encryptedAccessToken: encrypted,
+      encryptedRefreshToken: null,
+      scope: "IMAP + SMTP (App Password)",
+      expiresAt: null,
+    },
+  });
+
+  await prisma.notification.create({
+    data: {
+      userId: params.userId,
+      title: "Gmail connected directly (App Password)",
+      description: `Connected ${normalizedAddress} via encrypted IMAP/SMTP for inbox sync and approved replies.`,
+      href: "/emails",
+    },
+  });
+
+  return {
+    userId: params.userId,
+    gmailAddress: normalizedAddress,
+    authMethod: "APP_PASSWORD",
+  };
 }
 
 async function getValidGmailAccessToken(userId: string): Promise<{
@@ -505,6 +579,65 @@ export async function syncGmailMessages(
   skippedDuplicates: number;
   autoUpdatedApplications: number;
 }> {
+  const connection = await prisma.gmailConnection.findUnique({
+    where: { userId },
+  });
+  if (!connection) {
+    throw new AppError(
+      "Gmail is not connected. Connect your Gmail account first.",
+      400,
+      "GMAIL_NOT_CONNECTED"
+    );
+  }
+
+  let syncedCount = 0;
+  let skippedDuplicates = 0;
+  let autoUpdatedApplications = 0;
+
+  if (connection.authMethod === "APP_PASSWORD") {
+    if (!connection.gmailAddress) {
+      throw new AppError(
+        "Gmail address is missing on the saved App Password connection. Please reconnect.",
+        400,
+        "GMAIL_NOT_CONNECTED"
+      );
+    }
+
+    const appPassword = decryptSecret(connection.encryptedAccessToken);
+    const fetched = await getAppPasswordTransport().fetchRecentInboxMessages({
+      gmailAddress: connection.gmailAddress,
+      appPassword,
+      maxResults,
+    });
+
+    for (const item of fetched) {
+      const stored = await processAndStoreInboundEmail({
+        userId,
+        externalMessageId: item.externalMessageId,
+        threadId: item.threadId,
+        sender: item.sender,
+        recipient: item.recipient,
+        subject: item.subject,
+        bodyPreview: item.bodyPreview,
+        receivedAt: item.receivedAt,
+      });
+
+      if (stored.duplicate) {
+        skippedDuplicates += 1;
+      } else {
+        syncedCount += 1;
+        if (stored.statusUpdated) autoUpdatedApplications += 1;
+      }
+    }
+
+    await prisma.gmailConnection.update({
+      where: { userId },
+      data: { lastSyncedAt: new Date() },
+    });
+
+    return { syncedCount, skippedDuplicates, autoUpdatedApplications };
+  }
+
   const { accessToken, gmailAddress } = await getValidGmailAccessToken(userId);
 
   const listQuery = encodeURIComponent(
@@ -528,10 +661,6 @@ export async function syncGmailMessages(
   const listJson = (await listRes.json()) as {
     messages?: { id: string; threadId?: string }[];
   };
-
-  let syncedCount = 0;
-  let skippedDuplicates = 0;
-  let autoUpdatedApplications = 0;
 
   for (const ref of listJson.messages ?? []) {
     const msgRes = await fetch(
@@ -606,46 +735,77 @@ export async function sendApprovedEmailReply(params: {
     throw new BadRequestError("Reply content cannot be empty");
   }
 
-  const { accessToken, gmailAddress } = await getValidGmailAccessToken(
-    params.userId
-  );
+  const connection = await prisma.gmailConnection.findUnique({
+    where: { userId: params.userId },
+  });
+  if (!connection) {
+    throw new AppError(
+      "Gmail is not connected. Connect your Gmail account first.",
+      400,
+      "GMAIL_NOT_CONNECTED"
+    );
+  }
 
   const replySubject = email.subject.toLowerCase().startsWith("re:")
     ? email.subject
     : `Re: ${email.subject}`;
 
-  const rawMime = [
-    `To: ${email.sender}`,
-    `Subject: ${replySubject}`,
-    `Content-Type: text/plain; charset="UTF-8"`,
-    ``,
-    bodyText,
-  ].join("\r\n");
+  let gmailAddress = connection.gmailAddress;
 
-  const encodedRaw = Buffer.from(rawMime, "utf8")
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
+  if (connection.authMethod === "APP_PASSWORD") {
+    if (!connection.gmailAddress) {
+      throw new AppError(
+        "Gmail address is missing on the saved App Password connection.",
+        400,
+        "GMAIL_NOT_CONNECTED"
+      );
+    }
+    const appPassword = decryptSecret(connection.encryptedAccessToken);
+    await getAppPasswordTransport().sendReply({
+      gmailAddress: connection.gmailAddress,
+      appPassword,
+      to: email.sender,
+      subject: replySubject,
+      text: bodyText,
+      inReplyTo: email.externalMessageId ?? email.threadId ?? undefined,
+    });
+  } else {
+    const oauthToken = await getValidGmailAccessToken(params.userId);
+    gmailAddress = oauthToken.gmailAddress;
 
-  const sendRes = await fetch(`${env.GMAIL_API_BASE}/users/me/messages/send`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      raw: encodedRaw,
-      ...(email.threadId ? { threadId: email.threadId } : {}),
-    }),
-  });
+    const rawMime = [
+      `To: ${email.sender}`,
+      `Subject: ${replySubject}`,
+      `Content-Type: text/plain; charset="UTF-8"`,
+      ``,
+      bodyText,
+    ].join("\r\n");
 
-  if (!sendRes.ok) {
-    throw new AppError(
-      `Gmail API failed to send approved reply (HTTP ${sendRes.status})`,
-      502,
-      "GMAIL_SEND_FAILED"
-    );
+    const encodedRaw = Buffer.from(rawMime, "utf8")
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+    const sendRes = await fetch(`${env.GMAIL_API_BASE}/users/me/messages/send`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${oauthToken.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        raw: encodedRaw,
+        ...(email.threadId ? { threadId: email.threadId } : {}),
+      }),
+    });
+
+    if (!sendRes.ok) {
+      throw new AppError(
+        `Gmail API failed to send approved reply (HTTP ${sendRes.status})`,
+        502,
+        "GMAIL_SEND_FAILED"
+      );
+    }
   }
 
   const now = new Date();

@@ -4,7 +4,12 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { env } from "../src/config/env";
 import { createApp } from "../src/app";
+import { AppError } from "../src/lib/errors";
 import { prisma } from "../src/lib/prisma";
+import {
+  setAppPasswordTransportForTests,
+  type SendSmtpReplyParams,
+} from "../src/services/gmail/imap-smtp";
 
 interface ApiJson<T = unknown> {
   success: boolean;
@@ -424,4 +429,215 @@ test("Gmail OAuth 2.0, email detection, application matching, status updates, an
     });
     assert.equal(disc.status, 200);
   });
+});
+
+test("Direct Connect with Gmail App Password (IMAP/SMTP), inbox sync, encryption, and approved SMTP reply", async (t) => {
+  const smtpSent: SendSmtpReplyParams[] = [];
+
+  setAppPasswordTransportForTests({
+    async verifyCredentials({ gmailAddress, appPassword }) {
+      if (
+        gmailAddress !== "direct.tester@gmail.com" ||
+        appPassword !== "abcdabcdabcdabcd"
+      ) {
+        throw new AppError(
+          "Gmail rejected your email or App Password.",
+          401,
+          "GMAIL_APP_PASSWORD_INVALID"
+        );
+      }
+    },
+    async fetchRecentInboxMessages() {
+      return [
+        {
+          externalMessageId: `<offer-${Date.now()}@postman.com>`,
+          threadId: "<offer-thread-1@postman.com>",
+          sender: "recruiting@postman.com",
+          recipient: "direct.tester@gmail.com",
+          subject: "Offer Letter: Full Stack Engineer at Postman",
+          bodyPreview:
+            "Congratulations! We are excited to extend an official Offer Letter for the Full Stack Engineer role at Postman.",
+          receivedAt: new Date(),
+        },
+      ];
+    },
+    async sendReply(params) {
+      smtpSent.push(params);
+      return { messageId: "<sent-smtp-1@gmail.com>" };
+    },
+  });
+
+  const app = createApp();
+  const server = app.listen(0);
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}/api`;
+
+  const email = `gmail_direct_${Date.now()}@jobpilot.ai`;
+  const password = "StrongPassword123!";
+  let userId = "";
+  let token = "";
+  let postmanAppId = "";
+
+  async function request<T>(
+    path: string,
+    init: RequestInit = {}
+  ): Promise<{ status: number; body: ApiJson<T> }> {
+    const res = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init.headers ?? {}),
+      },
+    });
+    const body = (await res.json()) as ApiJson<T>;
+    return { status: res.status, body };
+  }
+
+  t.after(async () => {
+    setAppPasswordTransportForTests(null);
+    if (userId) {
+      await prisma.user.delete({ where: { id: userId } }).catch(() => undefined);
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await prisma.$disconnect();
+  });
+
+  const reg = await request<{ user: { id: string }; token: string }>(
+    "/auth/register",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        fullName: "Direct Gmail Tester",
+        email,
+        password,
+      }),
+    }
+  );
+  assert.equal(reg.status, 201);
+  userId = reg.body.data!.user.id;
+  token = reg.body.data!.token;
+
+  const jobRes = await request<{ id: string }>("/jobs", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "Full Stack Engineer",
+      companyName: "Postman",
+      companyWebsite: "https://postman.com",
+      location: "Bengaluru",
+    }),
+  });
+  assert.equal(jobRes.status, 201);
+
+  const appRes = await request<{ id: string }>("/applications", {
+    method: "POST",
+    body: JSON.stringify({
+      jobId: jobRes.body.data!.id,
+      status: "APPLIED",
+      submissionConfirmed: true,
+    }),
+  });
+  assert.equal(appRes.status, 201);
+  postmanAppId = appRes.body.data!.id;
+
+  // Reject wrong App Password without persisting connection
+  const badConnect = await request("/emails/connect/app-password", {
+    method: "POST",
+    body: JSON.stringify({
+      gmailAddress: "direct.tester@gmail.com",
+      appPassword: "wrongpassword1234",
+    }),
+  });
+  assert.equal(badConnect.status, 401);
+
+  const connBefore = await prisma.gmailConnection.findUnique({
+    where: { userId },
+  });
+  assert.equal(connBefore, null);
+
+  // Connect with spaced 16-char Google App Password (normalized + encrypted)
+  const goodConnect = await request<{
+    gmail: {
+      connected: boolean;
+      authMethod: string;
+      gmailAddress: string;
+    };
+  }>("/emails/connect/app-password", {
+    method: "POST",
+    body: JSON.stringify({
+      gmailAddress: "Direct.Tester@gmail.com",
+      appPassword: "abcd abcd abcd abcd",
+    }),
+  });
+  assert.equal(goodConnect.status, 200);
+  assert.equal(goodConnect.body.data?.gmail.connected, true);
+  assert.equal(goodConnect.body.data?.gmail.authMethod, "APP_PASSWORD");
+  assert.equal(
+    goodConnect.body.data?.gmail.gmailAddress,
+    "direct.tester@gmail.com"
+  );
+
+  // App Password must be encrypted at rest
+  const savedConn = await prisma.gmailConnection.findUnique({
+    where: { userId },
+  });
+  assert.ok(savedConn);
+  assert.equal(savedConn.authMethod, "APP_PASSWORD");
+  assert.notEqual(savedConn.encryptedAccessToken, "abcdabcdabcdabcd");
+  assert.ok(!savedConn.encryptedAccessToken.includes("abcdabcd"));
+
+  // Sync via IMAP mock transport -> detects Offer Letter & updates application to SELECTED
+  const syncRes = await request<{
+    syncedCount: number;
+    autoUpdatedApplications: number;
+  }>("/emails/sync", { method: "POST" });
+  assert.equal(syncRes.status, 200);
+  assert.equal(syncRes.body.data?.syncedCount, 1);
+  assert.equal(syncRes.body.data?.autoUpdatedApplications, 1);
+
+  const updatedApp = await prisma.application.findUnique({
+    where: { id: postmanAppId },
+  });
+  assert.equal(updatedApp?.status, "SELECTED");
+
+  const listRes = await request<{
+    items: { id: string; category: string }[];
+  }>("/emails?category=OFFER_LETTER");
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.body.data?.items.length, 1);
+  const offerEmailId = listRes.body.data!.items[0].id;
+
+  // Unapproved reply blocked
+  const blockedReply = await request(`/emails/${offerEmailId}/send-reply`, {
+    method: "POST",
+    body: JSON.stringify({
+      approved: false,
+      replyText: "Accepting immediately!",
+    }),
+  });
+  assert.equal(blockedReply.status, 400);
+  assert.equal(smtpSent.length, 0);
+
+  // Approved reply sent via SMTP
+  const approvedReply = await request<{
+    replyApproved: boolean;
+    replySent: boolean;
+  }>(`/emails/${offerEmailId}/send-reply`, {
+    method: "POST",
+    body: JSON.stringify({
+      approved: true,
+      replyText: "Thank you! I am thrilled to review the offer letter.",
+    }),
+  });
+  assert.equal(approvedReply.status, 200);
+  assert.equal(approvedReply.body.data?.replyApproved, true);
+  assert.equal(approvedReply.body.data?.replySent, true);
+  assert.equal(smtpSent.length, 1);
+  assert.equal(smtpSent[0].gmailAddress, "direct.tester@gmail.com");
+  assert.equal(smtpSent[0].appPassword, "abcdabcdabcdabcd");
+  assert.equal(smtpSent[0].to, "recruiting@postman.com");
+
+  // Disconnect cleanly
+  const disc = await request("/emails/disconnect", { method: "DELETE" });
+  assert.equal(disc.status, 200);
 });
