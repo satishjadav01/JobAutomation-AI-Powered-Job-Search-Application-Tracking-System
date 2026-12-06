@@ -100,12 +100,14 @@ export function SidebarNav({ onNavigate }: SidebarNavProps) {
         <div className="rounded-lg border border-sidebar-border bg-background/60 p-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-foreground">
-              Workspace Ready
+              {user ? "Workspace Connected" : "Workspace Ready"}
             </span>
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
           </div>
           <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-            UI Demo Mode · Sample pipeline metrics active.
+            {user
+              ? "Live PostgreSQL · Hourly automation enabled."
+              : "Demo preview · Sign in to sync live data."}
           </p>
         </div>
       </div>

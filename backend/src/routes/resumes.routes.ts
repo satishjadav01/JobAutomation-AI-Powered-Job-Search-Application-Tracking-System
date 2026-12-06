@@ -434,7 +434,10 @@ resumesRouter.post(
           where: { id: userId },
           select: { fullName: true },
         }),
-        prisma.resume.findFirst({ where: { id, userId } }),
+        prisma.resume.findFirst({
+          where: { id, userId },
+          omit: { fileBytes: true },
+        }),
         prisma.job.findFirst({
           where: { id: jobId, userId },
           include: { company: true },
@@ -590,12 +593,16 @@ resumesRouter.delete(
 
       const existing = await prisma.resume.findFirst({
         where: { id, userId },
+        select: { id: true, storagePath: true },
       });
       if (!existing) {
         throw new NotFoundError("Resume not found");
       }
 
       await prisma.resume.delete({ where: { id } });
+      if (existing.storagePath) {
+        await fs.unlink(existing.storagePath).catch(() => undefined);
+      }
       res.json({ success: true, data: { deletedId: id } });
     } catch (err) {
       next(err);

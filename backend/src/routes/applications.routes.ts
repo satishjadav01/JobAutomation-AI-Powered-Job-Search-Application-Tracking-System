@@ -1,8 +1,10 @@
 import { ApplicationStatus, Prisma } from "@prisma/client";
 import { Router } from "express";
 import { z } from "zod";
+import { env } from "../config/env";
 import { BadRequestError, NotFoundError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { normalizeTimezone } from "../lib/timezone";
 import { requireAuth } from "../middleware/auth";
 import { validate } from "../middleware/validate";
 import {
@@ -38,14 +40,24 @@ const ALL_STATUSES: ApplicationStatus[] = [
   "FAILED",
 ];
 
-function getUtcDayBounds(dateStr?: string): {
+function getDayBoundsInTimezone(
+  timezone: string,
+  dateStr?: string
+): {
   dateLabel: string;
   start: Date;
   end: Date;
 } {
-  const target = dateStr ?? new Date().toISOString().slice(0, 10);
-  const start = new Date(`${target}T00:00:00.000Z`);
-  const end = new Date(`${target}T23:59:59.999Z`);
+  const safeTz = normalizeTimezone(timezone, env.APP_TIMEZONE || "Asia/Kolkata");
+  const target =
+    dateStr ??
+    new Date().toLocaleDateString("en-CA", {
+      timeZone: safeTz,
+    });
+  // Parse YYYY-MM-DD in IST (+05:30) or fall back to UTC bounds for general timezones
+  const offset = safeTz === "Asia/Kolkata" ? "+05:30" : "Z";
+  const start = new Date(`${target}T00:00:00.000${offset}`);
+  const end = new Date(`${target}T23:59:59.999${offset}`);
   return { dateLabel: target, start, end };
 }
 
@@ -59,7 +71,9 @@ applicationsRouter.get(
         typeof listApplicationsQuerySchema
       >;
 
-      const dayFilter = date ? getUtcDayBounds(date) : null;
+      const dayFilter = date
+        ? getDayBoundsInTimezone(env.APP_TIMEZONE || "Asia/Kolkata", date)
+        : null;
 
       const where: Prisma.ApplicationWhereInput = {
         userId,
@@ -238,7 +252,14 @@ applicationsRouter.get(
       const { date } = req.validated!.query as z.infer<
         typeof dailyReportQuerySchema
       >;
-      const { dateLabel, start, end } = getUtcDayBounds(date);
+      const settings = await prisma.automationSetting.findUnique({
+        where: { userId },
+        select: { timezone: true },
+      });
+      const { dateLabel, start, end } = getDayBoundsInTimezone(
+        settings?.timezone ?? env.APP_TIMEZONE,
+        date
+      );
 
       const [applications, logs] = await Promise.all([
         prisma.application.findMany({
@@ -325,7 +346,7 @@ applicationsRouter.get(
               jobMatches: { where: { userId }, take: 1 },
             },
           },
-          resume: true,
+          resume: { omit: { fileBytes: true } },
           logs: { orderBy: { createdAt: "desc" } },
           emailMessages: { orderBy: { receivedAt: "desc" } },
         },
