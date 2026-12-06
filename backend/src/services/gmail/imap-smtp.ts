@@ -3,6 +3,8 @@ import { simpleParser } from "mailparser";
 import nodemailer from "nodemailer";
 import { AppError, BadRequestError } from "../../lib/errors";
 
+export type SyncMailboxFolder = "ALL_MAIL" | "INBOX";
+
 export interface FetchedImapEmail {
   externalMessageId: string;
   threadId?: string;
@@ -31,6 +33,8 @@ export interface AppPasswordTransport {
     gmailAddress: string;
     appPassword: string;
     maxResults: number;
+    folder?: SyncMailboxFolder;
+    existingMessageIds?: Set<string>;
   }): Promise<FetchedImapEmail[]>;
   sendReply(params: SendSmtpReplyParams): Promise<{ messageId?: string }>;
 }
@@ -144,13 +148,38 @@ const defaultTransport: AppPasswordTransport = {
     }
   },
 
-  async fetchRecentInboxMessages({ gmailAddress, appPassword, maxResults }) {
+  async fetchRecentInboxMessages({
+    gmailAddress,
+    appPassword,
+    maxResults,
+    folder = "ALL_MAIL",
+    existingMessageIds,
+  }) {
     const cleanPassword = normalizeAppPassword(appPassword);
     const imap = createImapClient(gmailAddress, cleanPassword);
 
     try {
       await imap.connect();
-      const lock = await imap.getMailboxLock("INBOX");
+
+      let targetMailbox = "INBOX";
+      if (folder === "ALL_MAIL") {
+        try {
+          const mailboxes = await imap.list();
+          const allMailBox = mailboxes.find(
+            (m) =>
+              m.specialUse === "\\All" ||
+              m.path.toLowerCase() === "[gmail]/all mail" ||
+              m.path.toLowerCase() === "[google mail]/all mail"
+          );
+          if (allMailBox) {
+            targetMailbox = allMailBox.path;
+          }
+        } catch {
+          targetMailbox = "INBOX";
+        }
+      }
+
+      const lock = await imap.getMailboxLock(targetMailbox);
 
       try {
         const allUids = await imap.search({ all: true }, { uid: true });
@@ -159,48 +188,86 @@ const defaultTransport: AppPasswordTransport = {
         }
 
         const recentUids = allUids.slice(-maxResults).reverse();
-        const results: FetchedImapEmail[] = [];
+        let uidsToFetch = recentUids;
 
-        for await (const msg of imap.fetch(
-          recentUids,
-          { uid: true, source: true, internalDate: true },
-          { uid: true }
-        )) {
-          if (!msg.source) continue;
-          const parsed = await simpleParser(msg.source);
-
-          const sender =
-            parsed.from?.value?.[0]?.address ??
-            parsed.from?.text ??
-            "unknown@employer.com";
-
-          const toField = parsed.to;
-          let recipient = gmailAddress;
-          if (toField && !Array.isArray(toField)) {
-            recipient = toField.value?.[0]?.address ?? toField.text ?? gmailAddress;
-          } else if (Array.isArray(toField) && toField[0]) {
-            recipient = toField[0].value?.[0]?.address ?? toField[0].text ?? gmailAddress;
+        if (existingMessageIds && existingMessageIds.size > 0) {
+          const uncachedUids: number[] = [];
+          for await (const headerMsg of imap.fetch(
+            recentUids,
+            { uid: true, envelope: true },
+            { uid: true }
+          )) {
+            const msgId = headerMsg.envelope?.messageId?.trim();
+            if (!msgId || !existingMessageIds.has(msgId)) {
+              uncachedUids.push(headerMsg.uid);
+            }
           }
+          uidsToFetch = uncachedUids;
+        }
 
-          const rawText =
-            parsed.text?.trim() ||
-            (typeof parsed.html === "string" ? stripHtmlTags(parsed.html) : "");
+        if (uidsToFetch.length === 0) {
+          return [];
+        }
 
-          const referenceId = Array.isArray(parsed.references)
-            ? parsed.references[0]
-            : parsed.references;
+        const results: FetchedImapEmail[] = [];
+        const batchSize = 25;
 
-          results.push({
-            externalMessageId: parsed.messageId ?? `imap-uid-${msg.uid}`,
-            threadId: parsed.inReplyTo ?? referenceId ?? parsed.messageId ?? undefined,
-            sender,
-            recipient,
-            subject: parsed.subject?.trim() || "(No Subject)",
-            bodyPreview: rawText.slice(0, 3500) || "(Empty message body)",
-            receivedAt:
-              parsed.date ??
-              (msg.internalDate instanceof Date ? msg.internalDate : new Date()),
-          });
+        for (let i = 0; i < uidsToFetch.length; i += batchSize) {
+          const batch = uidsToFetch.slice(i, i + batchSize);
+          for await (const msg of imap.fetch(
+            batch,
+            { uid: true, source: true, internalDate: true },
+            { uid: true }
+          )) {
+            if (!msg.source) continue;
+            const parsed = await simpleParser(msg.source);
+
+            const sender =
+              parsed.from?.value?.[0]?.address ??
+              parsed.from?.text ??
+              "unknown@employer.com";
+
+            const toField = parsed.to;
+            let recipient = gmailAddress;
+            if (toField && !Array.isArray(toField)) {
+              recipient =
+                toField.value?.[0]?.address ?? toField.text ?? gmailAddress;
+            } else if (Array.isArray(toField) && toField[0]) {
+              recipient =
+                toField[0].value?.[0]?.address ??
+                toField[0].text ??
+                gmailAddress;
+            }
+
+            const rawText =
+              parsed.text?.trim() ||
+              (typeof parsed.html === "string"
+                ? stripHtmlTags(parsed.html)
+                : "");
+
+            const referenceId = Array.isArray(parsed.references)
+              ? parsed.references[0]
+              : parsed.references;
+
+            results.push({
+              externalMessageId:
+                parsed.messageId ?? `imap-${targetMailbox}-uid-${msg.uid}`,
+              threadId:
+                parsed.inReplyTo ??
+                referenceId ??
+                parsed.messageId ??
+                undefined,
+              sender,
+              recipient,
+              subject: parsed.subject?.trim() || "(No Subject)",
+              bodyPreview: rawText.slice(0, 3500) || "(Empty message body)",
+              receivedAt:
+                parsed.date ??
+                (msg.internalDate instanceof Date
+                  ? msg.internalDate
+                  : new Date()),
+            });
+          }
         }
 
         return results;

@@ -590,10 +590,15 @@ test("Direct Connect with Gmail App Password (IMAP/SMTP), inbox sync, encryption
   const syncRes = await request<{
     syncedCount: number;
     autoUpdatedApplications: number;
-  }>("/emails/sync", { method: "POST" });
+    folder: string;
+  }>("/emails/sync", {
+    method: "POST",
+    body: JSON.stringify({ folder: "ALL_MAIL", maxResults: 100 }),
+  });
   assert.equal(syncRes.status, 200);
   assert.equal(syncRes.body.data?.syncedCount, 1);
   assert.equal(syncRes.body.data?.autoUpdatedApplications, 1);
+  assert.equal(syncRes.body.data?.folder, "ALL_MAIL");
 
   const updatedApp = await prisma.application.findUnique({
     where: { id: postmanAppId },
@@ -602,9 +607,11 @@ test("Direct Connect with Gmail App Password (IMAP/SMTP), inbox sync, encryption
 
   const listRes = await request<{
     items: { id: string; category: string }[];
-  }>("/emails?category=OFFER_LETTER");
+    totalMatching: number;
+  }>("/emails?category=OFFER_LETTER&direction=INBOUND&limit=100");
   assert.equal(listRes.status, 200);
   assert.equal(listRes.body.data?.items.length, 1);
+  assert.equal(listRes.body.data?.totalMatching, 1);
   const offerEmailId = listRes.body.data!.items[0].id;
 
   // Unapproved reply blocked

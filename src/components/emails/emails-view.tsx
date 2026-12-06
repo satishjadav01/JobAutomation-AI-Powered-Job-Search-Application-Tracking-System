@@ -153,6 +153,8 @@ export function EmailsView() {
   const { user, isLoading: authLoading, refreshUser } = useAuth();
 
   const [emails, setEmails] = React.useState<EmailRecord[]>([]);
+  const [totalMatching, setTotalMatching] = React.useState(0);
+  const [limit, setLimit] = React.useState(100);
   const [stats, setStats] = React.useState<EmailStats>({
     totalResponses: 0,
     interviewInvitations: 0,
@@ -168,8 +170,15 @@ export function EmailsView() {
   const [categoryFilter, setCategoryFilter] = React.useState<
     EmailCategoryKey | "ALL"
   >("ALL");
+  const [directionFilter, setDirectionFilter] = React.useState<
+    "ALL" | "INBOUND" | "OUTBOUND"
+  >("ALL");
   const [unreadOnly, setUnreadOnly] = React.useState(false);
   const [search, setSearch] = React.useState("");
+  const [syncFolder, setSyncFolder] = React.useState<"ALL_MAIL" | "INBOX">(
+    "ALL_MAIL"
+  );
+  const [syncLimit, setSyncLimit] = React.useState<number>(100);
 
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [draftReply, setDraftReply] = React.useState("");
@@ -199,16 +208,20 @@ export function EmailsView() {
     try {
       const params = new URLSearchParams();
       if (categoryFilter !== "ALL") params.set("category", categoryFilter);
+      if (directionFilter !== "ALL") params.set("direction", directionFilter);
       if (unreadOnly) params.set("unreadOnly", "true");
       if (search.trim()) params.set("q", search.trim());
+      params.set("limit", String(limit));
 
       const res = await apiRequest<{
         items: EmailRecord[];
+        totalMatching?: number;
         stats: EmailStats;
         gmail: GmailStatus;
       }>(`/emails?${params.toString()}`);
 
       setEmails(res.items);
+      setTotalMatching(res.totalMatching ?? res.items.length);
       setStats(res.stats);
       setGmail(res.gmail);
       if (res.items.length > 0) {
@@ -225,7 +238,7 @@ export function EmailsView() {
     } finally {
       setLoading(false);
     }
-  }, [user, categoryFilter, unreadOnly, search]);
+  }, [user, categoryFilter, directionFilter, unreadOnly, search, limit]);
 
   React.useEffect(() => {
     void loadEmails();
@@ -282,7 +295,13 @@ export function EmailsView() {
             syncedCount: number;
             skippedDuplicates: number;
             autoUpdatedApplications: number;
-          }>("/emails/sync", { method: "POST" });
+          }>("/emails/sync", {
+            method: "POST",
+            body: JSON.stringify({
+              folder: syncFolder,
+              maxResults: syncLimit,
+            }),
+          });
           setBanner(
             `Connected ${res.gmail.gmailAddress} and synced ${syncRes.syncedCount} emails (${syncRes.autoUpdatedApplications} application statuses updated).`
           );
@@ -354,9 +373,16 @@ export function EmailsView() {
         syncedCount: number;
         skippedDuplicates: number;
         autoUpdatedApplications: number;
-      }>("/emails/sync", { method: "POST" });
+        folder?: string;
+      }>("/emails/sync", {
+        method: "POST",
+        body: JSON.stringify({
+          folder: syncFolder,
+          maxResults: syncLimit,
+        }),
+      });
       setBanner(
-        `Synced ${res.syncedCount} emails (${res.skippedDuplicates} duplicates skipped, ${res.autoUpdatedApplications} application statuses updated).`
+        `Synced ${res.syncedCount} emails from ${res.folder === "INBOX" ? "Inbox" : "All Mail"} (${res.skippedDuplicates} duplicates skipped, ${res.autoUpdatedApplications} application statuses updated).`
       );
       await Promise.all([loadEmails(), refreshUser()]);
     } catch (err) {
@@ -460,6 +486,27 @@ export function EmailsView() {
               ) : null}
               {gmail?.connected ? (
                 <>
+                  <select
+                    aria-label="Gmail sync folder"
+                    value={syncFolder}
+                    onChange={(e) =>
+                      setSyncFolder(e.target.value as "ALL_MAIL" | "INBOX")
+                    }
+                    className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  >
+                    <option value="ALL_MAIL">All Mail</option>
+                    <option value="INBOX">Inbox Only</option>
+                  </select>
+                  <select
+                    aria-label="Gmail sync count"
+                    value={syncLimit}
+                    onChange={(e) => setSyncLimit(Number(e.target.value))}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  >
+                    <option value={50}>Last 50</option>
+                    <option value={100}>Last 100</option>
+                    <option value={200}>Last 200</option>
+                  </select>
                   <Button
                     size="sm"
                     onClick={() => void handleSync()}
@@ -621,14 +668,33 @@ export function EmailsView() {
                     className="pl-8"
                   />
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={unreadOnly ? "default" : "outline"}
-                  onClick={() => setUnreadOnly((v) => !v)}
-                >
-                  Unread Only ({stats.unreadCount})
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(
+                    [
+                      { key: "ALL", label: "All Mail" },
+                      { key: "INBOUND", label: "Received" },
+                      { key: "OUTBOUND", label: "Sent" },
+                    ] as const
+                  ).map((dir) => (
+                    <Button
+                      key={dir.key}
+                      type="button"
+                      size="sm"
+                      variant={directionFilter === dir.key ? "default" : "outline"}
+                      onClick={() => setDirectionFilter(dir.key)}
+                    >
+                      {dir.label}
+                    </Button>
+                  ))}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={unreadOnly ? "default" : "outline"}
+                    onClick={() => setUnreadOnly((v) => !v)}
+                  >
+                    Unread Only ({stats.unreadCount})
+                  </Button>
+                </div>
               </div>
 
               <div className="flex flex-wrap gap-1.5">
@@ -667,9 +733,14 @@ export function EmailsView() {
           <div className="grid gap-6 lg:grid-cols-12">
             <Card className="lg:col-span-7">
               <CardHeader>
-                <CardTitle className="text-base">
-                  Employer Correspondence
-                </CardTitle>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="text-base">
+                    Employer Correspondence
+                  </CardTitle>
+                  <Badge variant="outline" className="font-mono text-[11px]">
+                    Showing {emails.length} of {totalMatching}
+                  </Badge>
+                </div>
                 <CardDescription>
                   Click an email to inspect matched application updates and
                   review the suggested reply.
@@ -729,7 +800,11 @@ export function EmailsView() {
                                 Auto-updated status
                               </Badge>
                             ) : null}
-                            {item.replySent ? (
+                            {item.direction === "OUTBOUND" ? (
+                              <Badge variant="outline" className="text-[10px]">
+                                Sent
+                              </Badge>
+                            ) : item.replySent ? (
                               <Badge variant="outline" className="text-[10px]">
                                 Replied
                               </Badge>
@@ -790,6 +865,18 @@ export function EmailsView() {
                     );
                   })
                 )}
+                {emails.length < totalMatching ? (
+                  <div className="pt-2 text-center">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setLimit((prev) => prev + 100)}
+                    >
+                      Load More Emails ({totalMatching - emails.length} remaining)
+                    </Button>
+                  </div>
+                ) : null}
               </CardContent>
             </Card>
 
@@ -797,11 +884,15 @@ export function EmailsView() {
             <Card className="lg:col-span-5">
               <CardHeader>
                 <CardTitle className="text-base">
-                  Suggested Reply (Approval Required)
+                  {selectedEmail?.direction === "OUTBOUND"
+                    ? "Sent Email Details"
+                    : "Suggested Reply (Approval Required)"}
                 </CardTitle>
                 <CardDescription>
                   {selectedEmail
-                    ? `Review and edit before approving send to ${selectedEmail.sender}.`
+                    ? selectedEmail.direction === "OUTBOUND"
+                      ? `Sent to ${selectedEmail.recipient} on ${new Date(selectedEmail.receivedAt).toLocaleString()}.`
+                      : `Review and edit before approving send to ${selectedEmail.sender}.`
                     : "Select an inbound employer email to review or approve a suggested reply."}
                 </CardDescription>
               </CardHeader>
@@ -813,71 +904,84 @@ export function EmailsView() {
                       <p className="font-medium text-foreground">
                         {selectedEmail.subject}
                       </p>
-                      <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
+                      <p className="mt-1 max-h-60 overflow-y-auto whitespace-pre-wrap text-muted-foreground">
                         {selectedEmail.bodyPreview}
                       </p>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <Label htmlFor="suggested-reply-editor">
-                        Suggested Reply Draft
-                      </Label>
-                      <textarea
-                        id="suggested-reply-editor"
-                        rows={8}
-                        value={draftReply}
-                        onChange={(e) => setDraftReply(e.target.value)}
-                        placeholder="Write or edit your reply..."
-                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed"
-                      />
-                    </div>
+                    {selectedEmail.direction === "INBOUND" ? (
+                      <>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="suggested-reply-editor">
+                            Suggested Reply Draft
+                          </Label>
+                          <textarea
+                            id="suggested-reply-editor"
+                            rows={8}
+                            value={draftReply}
+                            onChange={(e) => setDraftReply(e.target.value)}
+                            placeholder="Write or edit your reply..."
+                            className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed"
+                          />
+                        </div>
 
-                    <label className="flex items-start gap-2 rounded-lg border bg-muted/20 p-3 text-xs text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={approvalChecked}
-                        onChange={(e) => setApprovalChecked(e.target.checked)}
-                        className="mt-0.5 rounded border-input"
-                      />
-                      <span>
-                        I have reviewed this reply and explicitly approve
-                        sending it from my connected Gmail account.
-                      </span>
-                    </label>
+                        <label className="flex items-start gap-2 rounded-lg border bg-muted/20 p-3 text-xs text-foreground">
+                          <input
+                            type="checkbox"
+                            checked={approvalChecked}
+                            onChange={(e) => setApprovalChecked(e.target.checked)}
+                            className="mt-0.5 rounded border-input"
+                          />
+                          <span>
+                            I have reviewed this reply and explicitly approve
+                            sending it from my connected Gmail account.
+                          </span>
+                        </label>
+                      </>
+                    ) : (
+                      <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-500">
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        <span>
+                          Sent outbound message from your connected Gmail account.
+                        </span>
+                      </div>
+                    )}
                   </CardContent>
 
-                  <CardFooter className="flex flex-wrap justify-between gap-2 border-t pt-4">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={savingReply || !draftReply.trim()}
-                      onClick={() => void handleSaveDraft()}
-                    >
-                      {savingReply ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Save className="h-3.5 w-3.5" />
-                      )}
-                      Save Draft
-                    </Button>
+                  {selectedEmail.direction === "INBOUND" ? (
+                    <CardFooter className="flex flex-wrap justify-between gap-2 border-t pt-4">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={savingReply || !draftReply.trim()}
+                        onClick={() => void handleSaveDraft()}
+                      >
+                        {savingReply ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Save className="h-3.5 w-3.5" />
+                        )}
+                        Save Draft
+                      </Button>
 
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={
-                        sendingReply || !approvalChecked || !draftReply.trim()
-                      }
-                      onClick={() => void handleApproveAndSend()}
-                    >
-                      {sendingReply ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Send className="h-3.5 w-3.5" />
-                      )}
-                      Approve & Send Reply
-                    </Button>
-                  </CardFooter>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={
+                          sendingReply || !approvalChecked || !draftReply.trim()
+                        }
+                        onClick={() => void handleApproveAndSend()}
+                      >
+                        {sendingReply ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" />
+                        )}
+                        Approve & Send Reply
+                      </Button>
+                    </CardFooter>
+                  ) : null}
                 </>
               ) : (
                 <CardContent>

@@ -21,11 +21,19 @@ export const emailsRouter = Router();
 
 const listEmailsQuerySchema = z.object({
   category: z.nativeEnum(EmailCategory).optional(),
+  direction: z.nativeEnum(EmailDirection).optional(),
   unreadOnly: z
     .enum(["true", "false"])
     .transform((v) => v === "true")
     .optional(),
   q: z.string().trim().optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+const syncEmailsBodySchema = z.object({
+  maxResults: z.coerce.number().int().min(1).max(250).default(50),
+  folder: z.enum(["ALL_MAIL", "INBOX"]).default("ALL_MAIL"),
 });
 
 const createEmailSchema = z.object({
@@ -188,7 +196,11 @@ emailsRouter.delete("/disconnect", async (req, res, next) => {
 
 emailsRouter.post("/sync", async (req, res, next) => {
   try {
-    const result = await syncGmailMessages(req.user!.id);
+    const parsed = syncEmailsBodySchema.safeParse(req.body ?? {});
+    const maxResults = parsed.success ? parsed.data.maxResults : 50;
+    const folder = parsed.success ? parsed.data.folder : "ALL_MAIL";
+
+    const result = await syncGmailMessages(req.user!.id, maxResults, folder);
     const [gmail, stats] = await Promise.all([
       getGmailOAuthStatus(req.user!.id),
       getEmailDashboardStats(req.user!.id),
@@ -212,18 +224,19 @@ emailsRouter.get(
   async (req, res, next) => {
     try {
       const userId = req.user!.id;
-      const { category, unreadOnly, q } = req.validated!.query as z.infer<
-        typeof listEmailsQuerySchema
-      >;
+      const { category, direction, unreadOnly, q, limit, offset } = req
+        .validated!.query as z.infer<typeof listEmailsQuerySchema>;
 
       const where: Prisma.EmailMessageWhereInput = {
         userId,
         ...(category ? { category } : {}),
+        ...(direction ? { direction } : {}),
         ...(unreadOnly ? { isRead: false } : {}),
         ...(q
           ? {
               OR: [
                 { sender: { contains: q, mode: "insensitive" } },
+                { recipient: { contains: q, mode: "insensitive" } },
                 { subject: { contains: q, mode: "insensitive" } },
                 { bodyPreview: { contains: q, mode: "insensitive" } },
               ],
@@ -231,7 +244,7 @@ emailsRouter.get(
           : {}),
       };
 
-      const [items, stats, gmail] = await Promise.all([
+      const [items, totalMatching, stats, gmail] = await Promise.all([
         prisma.emailMessage.findMany({
           where,
           include: {
@@ -242,8 +255,10 @@ emailsRouter.get(
             },
           },
           orderBy: { receivedAt: "desc" },
-          take: 50,
+          take: limit,
+          skip: offset,
         }),
+        prisma.emailMessage.count({ where }),
         getEmailDashboardStats(userId),
         getGmailOAuthStatus(userId),
       ]);
@@ -252,6 +267,7 @@ emailsRouter.get(
         success: true,
         data: {
           items,
+          totalMatching,
           stats,
           gmail,
         },

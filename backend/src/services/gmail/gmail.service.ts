@@ -12,6 +12,7 @@ import {
 import {
   getAppPasswordTransport,
   normalizeAppPassword,
+  type SyncMailboxFolder,
 } from "./imap-smtp";
 
 const GMAIL_MIN_SCOPES = [
@@ -573,11 +574,13 @@ export async function processAndStoreInboundEmail(params: {
 
 export async function syncGmailMessages(
   userId: string,
-  maxResults = 15
+  maxResults = 50,
+  folder: SyncMailboxFolder = "ALL_MAIL"
 ): Promise<{
   syncedCount: number;
   skippedDuplicates: number;
   autoUpdatedApplications: number;
+  folder: SyncMailboxFolder;
 }> {
   const connection = await prisma.gmailConnection.findUnique({
     where: { userId },
@@ -604,13 +607,55 @@ export async function syncGmailMessages(
     }
 
     const appPassword = decryptSecret(connection.encryptedAccessToken);
+    const existingRows = await prisma.emailMessage.findMany({
+      where: { userId, externalMessageId: { not: null } },
+      select: { externalMessageId: true },
+    });
+    const existingMessageIds = new Set(
+      existingRows
+        .map((r) => r.externalMessageId)
+        .filter((id): id is string => Boolean(id))
+    );
+
     const fetched = await getAppPasswordTransport().fetchRecentInboxMessages({
       gmailAddress: connection.gmailAddress,
       appPassword,
       maxResults,
+      folder,
+      existingMessageIds,
     });
 
+    const selfEmail = connection.gmailAddress.toLowerCase();
+
     for (const item of fetched) {
+      if (item.sender.toLowerCase().includes(selfEmail)) {
+        const existingSelf = await prisma.emailMessage.findFirst({
+          where: { userId, externalMessageId: item.externalMessageId },
+          select: { id: true },
+        });
+        if (existingSelf) {
+          skippedDuplicates += 1;
+          continue;
+        }
+        await prisma.emailMessage.create({
+          data: {
+            userId,
+            externalMessageId: item.externalMessageId,
+            threadId: item.threadId,
+            sender: item.sender,
+            recipient: item.recipient,
+            subject: item.subject,
+            bodyPreview: item.bodyPreview.slice(0, 4000),
+            direction: EmailDirection.OUTBOUND,
+            category: EmailCategory.OTHER,
+            isRead: true,
+            receivedAt: item.receivedAt,
+          },
+        });
+        syncedCount += 1;
+        continue;
+      }
+
       const stored = await processAndStoreInboundEmail({
         userId,
         externalMessageId: item.externalMessageId,
@@ -635,16 +680,19 @@ export async function syncGmailMessages(
       data: { lastSyncedAt: new Date() },
     });
 
-    return { syncedCount, skippedDuplicates, autoUpdatedApplications };
+    return { syncedCount, skippedDuplicates, autoUpdatedApplications, folder };
   }
 
   const { accessToken, gmailAddress } = await getValidGmailAccessToken(userId);
 
-  const listQuery = encodeURIComponent(
-    "application OR interview OR assessment OR offer OR thank you for applying OR unfortunately"
-  );
+  const listParams = new URLSearchParams({
+    maxResults: String(Math.min(maxResults, 100)),
+  });
+  if (folder === "INBOX") {
+    listParams.set("labelIds", "INBOX");
+  }
   const listRes = await fetch(
-    `${env.GMAIL_API_BASE}/users/me/messages?maxResults=${maxResults}&q=${listQuery}`,
+    `${env.GMAIL_API_BASE}/users/me/messages?${listParams.toString()}`,
     {
       headers: { Authorization: `Bearer ${accessToken}` },
     }
@@ -708,7 +756,7 @@ export async function syncGmailMessages(
     data: { lastSyncedAt: new Date() },
   });
 
-  return { syncedCount, skippedDuplicates, autoUpdatedApplications };
+  return { syncedCount, skippedDuplicates, autoUpdatedApplications, folder };
 }
 
 export async function sendApprovedEmailReply(params: {
