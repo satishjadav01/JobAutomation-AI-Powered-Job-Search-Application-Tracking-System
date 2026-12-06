@@ -96,7 +96,14 @@ Statuses: `SAVED`, `READY_TO_APPLY`, `PENDING_APPROVAL`, `APPLIED`, `UNDER_REVIE
 - `GET /api/notifications` — Lists user notifications.
 - `PATCH /api/notifications/:id/read` — Marks single notification read.
 - `POST /api/notifications/read-all` — Marks all notifications read.
-- `GET /api/emails` — Lists `EmailMessage` records.
-- `POST /api/emails` — Records an `EmailMessage` (`{ applicationId?, sender, recipient, subject, bodyPreview, direction? }`).
+- `GET /api/emails/status` — Returns Gmail OAuth 2.0 connection status (never exposing tokens) and email dashboard stats (`totalResponses`, `interviewInvitations`, `rejections`, `applicationConfirmations`, `pendingResponses`, `unreadCount`).
+- `GET /api/emails/oauth/url` — Generates Gmail OAuth 2.0 authorization URL with minimum scopes (`gmail.readonly` + `gmail.send`) and signed `state` JWT.
+- `GET /api/emails/oauth/callback` — Exchanges OAuth code, encrypts tokens with AES-256-GCM in PostgreSQL, and redirects to `/emails`.
+- `DELETE /api/emails/oauth/disconnect` — Removes stored Gmail OAuth tokens.
+- `POST /api/emails/sync` — Reads authorized Gmail messages, categorizes (`APPLICATION_CONFIRMATION`, `INTERVIEW_INVITATION`, `ASSESSMENT`, `REJECTION`, `OFFER_LETTER`, `OTHER`), matches applications, updates status when confident, and generates unapproved suggested replies.
+- `GET /api/emails?category=&unreadOnly=&q=` — Lists `EmailMessage` records with category stats.
+- `POST /api/emails` — Stores, classifies, matches, and generates suggested reply for an email message.
+- `PATCH /api/emails/:id/reply` — Edits `suggestedReply` draft without sending.
+- `POST /api/emails/:id/send-reply` — Requires `{ approved: true, replyText? }` and sends via Gmail API.
 - `PATCH /api/emails/:id/read` — Marks an `EmailMessage` as read.
 - `DELETE /api/emails/:id` — Deletes an `EmailMessage` owned by user.

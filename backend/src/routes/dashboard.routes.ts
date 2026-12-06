@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
 import { validate } from "../middleware/validate";
+import { getEmailDashboardStats } from "../services/gmail/gmail.service";
 
 export const dashboardRouter = Router();
 
@@ -33,38 +34,50 @@ dashboardRouter.get(
       const { range } = req.validated!.query as z.infer<typeof rangeSchema>;
       const cutoff = getRangeCutoff(range);
 
-      const [jobs, applications, logs] = await Promise.all([
-        prisma.job.findMany({
-          where: {
-            userId,
-            ...(cutoff ? { postedAt: { gte: cutoff } } : {}),
-          },
-          include: {
-            company: true,
-            jobMatches: { where: { userId }, take: 1 },
-          },
-          orderBy: { postedAt: "desc" },
-        }),
-        prisma.application.findMany({
-          where: {
-            userId,
-            ...(cutoff ? { appliedAt: { gte: cutoff } } : {}),
-          },
-          include: {
-            job: { include: { company: true } },
-            resume: { select: { id: true, title: true, fileName: true } },
-          },
-          orderBy: { appliedAt: "desc" },
-        }),
-        prisma.applicationLog.findMany({
-          where: {
-            userId,
-            ...(cutoff ? { createdAt: { gte: cutoff } } : {}),
-          },
-          orderBy: { createdAt: "desc" },
-          take: 25,
-        }),
-      ]);
+      const [jobs, applications, logs, emailStats, recentEmails] =
+        await Promise.all([
+          prisma.job.findMany({
+            where: {
+              userId,
+              ...(cutoff ? { postedAt: { gte: cutoff } } : {}),
+            },
+            include: {
+              company: true,
+              jobMatches: { where: { userId }, take: 1 },
+            },
+            orderBy: { postedAt: "desc" },
+          }),
+          prisma.application.findMany({
+            where: {
+              userId,
+              ...(cutoff ? { appliedAt: { gte: cutoff } } : {}),
+            },
+            include: {
+              job: { include: { company: true } },
+              resume: { select: { id: true, title: true, fileName: true } },
+            },
+            orderBy: { appliedAt: "desc" },
+          }),
+          prisma.applicationLog.findMany({
+            where: {
+              userId,
+              ...(cutoff ? { createdAt: { gte: cutoff } } : {}),
+            },
+            orderBy: { createdAt: "desc" },
+            take: 25,
+          }),
+          getEmailDashboardStats(userId),
+          prisma.emailMessage.findMany({
+            where: { userId, direction: "INBOUND" },
+            include: {
+              application: {
+                include: { job: { include: { company: true } } },
+              },
+            },
+            orderBy: { receivedAt: "desc" },
+            take: 5,
+          }),
+        ]);
 
       const totalJobsFound = jobs.length;
       const totalApplications = applications.length;
@@ -174,6 +187,8 @@ dashboardRouter.get(
           jobs,
           applications,
           logs,
+          emailStats,
+          recentEmails,
         },
       });
     } catch (err) {

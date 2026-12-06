@@ -413,9 +413,13 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
     assert.equal(emailRes.status, 201);
     createdEmailId = emailRes.body.data!.id;
 
-    const emailsList = await request<{ id: string }[]>("/emails", {}, token);
+    const emailsList = await request<{ items: { id: string }[] }>(
+      "/emails",
+      {},
+      token
+    );
     assert.equal(emailsList.status, 200);
-    assert.equal(emailsList.body.data?.length, 1);
+    assert.equal(emailsList.body.data?.items.length, 1);
 
     const readEmail = await request<{ isRead: boolean }>(
       `/emails/${createdEmailId}/read`,

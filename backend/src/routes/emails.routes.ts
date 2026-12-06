@@ -1,14 +1,31 @@
-import { EmailDirection } from "@prisma/client";
+import { EmailCategory, EmailDirection, Prisma } from "@prisma/client";
 import { Router } from "express";
 import { z } from "zod";
+import { env } from "../config/env";
 import { NotFoundError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
 import { validate } from "../middleware/validate";
+import {
+  buildGmailAuthUrl,
+  getEmailDashboardStats,
+  getGmailOAuthStatus,
+  handleGmailOAuthCallback,
+  processAndStoreInboundEmail,
+  sendApprovedEmailReply,
+  syncGmailMessages,
+} from "../services/gmail/gmail.service";
 
 export const emailsRouter = Router();
 
-emailsRouter.use(requireAuth);
+const listEmailsQuerySchema = z.object({
+  category: z.nativeEnum(EmailCategory).optional(),
+  unreadOnly: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
+  q: z.string().trim().optional(),
+});
 
 const createEmailSchema = z.object({
   applicationId: z
@@ -16,6 +33,7 @@ const createEmailSchema = z.object({
     .trim()
     .optional()
     .transform((v) => (v && v.length > 0 ? v : undefined)),
+  externalMessageId: z.string().trim().optional(),
   sender: z.string().trim().email(),
   recipient: z.string().trim().email(),
   subject: z.string().trim().min(1).max(240),
@@ -23,25 +41,171 @@ const createEmailSchema = z.object({
   direction: z.nativeEnum(EmailDirection).default(EmailDirection.INBOUND),
 });
 
-emailsRouter.get("/", async (req, res, next) => {
+const updateReplyDraftSchema = z.object({
+  suggestedReply: z.string().trim().min(1).max(10000),
+});
+
+const sendReplySchema = z.object({
+  approved: z.boolean(),
+  replyText: z.string().trim().min(1).max(10000).optional(),
+});
+
+// Public OAuth 2.0 callback verified via signed state JWT
+emailsRouter.get("/oauth/callback", async (req, res) => {
+  const code = typeof req.query.code === "string" ? req.query.code : "";
+  const state = typeof req.query.state === "string" ? req.query.state : "";
+  const errorParam =
+    typeof req.query.error === "string" ? req.query.error : "";
+
+  if (errorParam) {
+    res.redirect(
+      `${env.FRONTEND_URL}/emails?gmail_error=${encodeURIComponent(errorParam)}`
+    );
+    return;
+  }
+
+  if (!code || !state) {
+    res.redirect(
+      `${env.FRONTEND_URL}/emails?gmail_error=${encodeURIComponent("Missing OAuth code or state")}`
+    );
+    return;
+  }
+
   try {
-    const emails = await prisma.emailMessage.findMany({
-      where: { userId: req.user!.id },
-      include: {
-        application: {
-          include: {
-            job: { include: { company: true } },
-          },
-        },
+    await handleGmailOAuthCallback({ code, state });
+    res.redirect(`${env.FRONTEND_URL}/emails?gmail=connected`);
+  } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : "Gmail OAuth callback failed";
+    res.redirect(
+      `${env.FRONTEND_URL}/emails?gmail_error=${encodeURIComponent(msg)}`
+    );
+  }
+});
+
+emailsRouter.use(requireAuth);
+
+emailsRouter.get("/status", async (req, res, next) => {
+  try {
+    const userId = req.user!.id;
+    const [gmail, stats] = await Promise.all([
+      getGmailOAuthStatus(userId),
+      getEmailDashboardStats(userId),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        gmail,
+        stats,
       },
-      orderBy: { receivedAt: "desc" },
-      take: 50,
     });
-    res.json({ success: true, data: emails });
   } catch (err) {
     next(err);
   }
 });
+
+emailsRouter.get("/oauth/url", async (req, res, next) => {
+  try {
+    const authUrl = buildGmailAuthUrl(req.user!.id);
+    res.json({
+      success: true,
+      data: { authUrl },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+emailsRouter.delete("/oauth/disconnect", async (req, res, next) => {
+  try {
+    await prisma.gmailConnection.deleteMany({
+      where: { userId: req.user!.id },
+    });
+    res.json({
+      success: true,
+      data: { disconnected: true },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+emailsRouter.post("/sync", async (req, res, next) => {
+  try {
+    const result = await syncGmailMessages(req.user!.id);
+    const [gmail, stats] = await Promise.all([
+      getGmailOAuthStatus(req.user!.id),
+      getEmailDashboardStats(req.user!.id),
+    ]);
+    res.json({
+      success: true,
+      data: {
+        ...result,
+        gmail,
+        stats,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+emailsRouter.get(
+  "/",
+  validate({ query: listEmailsQuerySchema }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { category, unreadOnly, q } = req.validated!.query as z.infer<
+        typeof listEmailsQuerySchema
+      >;
+
+      const where: Prisma.EmailMessageWhereInput = {
+        userId,
+        ...(category ? { category } : {}),
+        ...(unreadOnly ? { isRead: false } : {}),
+        ...(q
+          ? {
+              OR: [
+                { sender: { contains: q, mode: "insensitive" } },
+                { subject: { contains: q, mode: "insensitive" } },
+                { bodyPreview: { contains: q, mode: "insensitive" } },
+              ],
+            }
+          : {}),
+      };
+
+      const [items, stats, gmail] = await Promise.all([
+        prisma.emailMessage.findMany({
+          where,
+          include: {
+            application: {
+              include: {
+                job: { include: { company: true } },
+              },
+            },
+          },
+          orderBy: { receivedAt: "desc" },
+          take: 50,
+        }),
+        getEmailDashboardStats(userId),
+        getGmailOAuthStatus(userId),
+      ]);
+
+      res.json({
+        success: true,
+        data: {
+          items,
+          stats,
+          gmail,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 emailsRouter.post(
   "/",
@@ -61,13 +225,97 @@ emailsRouter.post(
         }
       }
 
-      const email = await prisma.emailMessage.create({
-        data: {
-          userId,
-          ...body,
-        },
+      if (body.direction === EmailDirection.OUTBOUND) {
+        const email = await prisma.emailMessage.create({
+          data: {
+            userId,
+            applicationId: body.applicationId,
+            externalMessageId: body.externalMessageId,
+            sender: body.sender,
+            recipient: body.recipient,
+            subject: body.subject,
+            bodyPreview: body.bodyPreview,
+            direction: EmailDirection.OUTBOUND,
+            isRead: true,
+          },
+        });
+        res.status(201).json({ success: true, data: email });
+        return;
+      }
+
+      const result = await processAndStoreInboundEmail({
+        userId,
+        externalMessageId: body.externalMessageId,
+        sender: body.sender,
+        recipient: body.recipient,
+        subject: body.subject,
+        bodyPreview: body.bodyPreview,
+        explicitApplicationId: body.applicationId,
       });
-      res.status(201).json({ success: true, data: email });
+
+      res.status(201).json({
+        success: true,
+        data: result.email,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+emailsRouter.patch(
+  "/:id/reply",
+  validate({
+    params: z.object({ id: z.string().min(1) }),
+    body: updateReplyDraftSchema,
+  }),
+  async (req, res, next) => {
+    try {
+      const { id } = req.validated!.params as { id: string };
+      const { suggestedReply } = req.validated!.body as z.infer<
+        typeof updateReplyDraftSchema
+      >;
+
+      const existing = await prisma.emailMessage.findFirst({
+        where: { id, userId: req.user!.id },
+      });
+      if (!existing) {
+        throw new NotFoundError("Email message not found");
+      }
+
+      const updated = await prisma.emailMessage.update({
+        where: { id },
+        data: { suggestedReply },
+      });
+
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+emailsRouter.post(
+  "/:id/send-reply",
+  validate({
+    params: z.object({ id: z.string().min(1) }),
+    body: sendReplySchema,
+  }),
+  async (req, res, next) => {
+    try {
+      const { id } = req.validated!.params as { id: string };
+      const { approved, replyText } = req.validated!.body as z.infer<
+        typeof sendReplySchema
+      >;
+
+      const updated = await sendApprovedEmailReply({
+        userId: req.user!.id,
+        emailId: id,
+        approved,
+        replyText,
+      });
+
+      res.json({ success: true, data: updated });
     } catch (err) {
       next(err);
     }

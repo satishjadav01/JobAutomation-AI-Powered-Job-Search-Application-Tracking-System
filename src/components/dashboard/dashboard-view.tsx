@@ -3,10 +3,17 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Calendar, Database, LogIn, Search, X } from "lucide-react";
+import { Calendar, Database, LogIn, Mail, Search, X } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/shared/page-header";
 import { ApplicationStatusChart } from "@/components/dashboard/application-status-chart";
@@ -82,6 +89,22 @@ interface BackendDashboardResponse {
     description: string;
     status: "COMPLETED" | "ACTIVE" | "ATTENTION";
     createdAt: string;
+  }[];
+  emailStats?: {
+    totalResponses: number;
+    interviewInvitations: number;
+    rejections: number;
+    applicationConfirmations: number;
+    pendingResponses: number;
+    unreadCount: number;
+  };
+  recentEmails?: {
+    id: string;
+    sender: string;
+    subject: string;
+    category: string;
+    receivedAt: string;
+    isRead: boolean;
   }[];
 }
 
@@ -518,6 +541,93 @@ export function DashboardView() {
         onStatusChange={setStatusFilter}
         onResetFilters={handleResetFilters}
       />
+
+      {liveData?.emailStats ? (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <CardTitle className="text-base">
+                  Employer Email Responses
+                </CardTitle>
+                {liveData.emailStats.unreadCount > 0 ? (
+                  <Badge variant="default">
+                    {liveData.emailStats.unreadCount} unread
+                  </Badge>
+                ) : null}
+              </div>
+              <CardDescription>
+                Categorized responses detected from your connected inbox.
+              </CardDescription>
+            </div>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/emails">
+                <Mail className="h-3.5 w-3.5" />
+                Open Emails
+              </Link>
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              {[
+                {
+                  label: "Total Responses",
+                  val: liveData.emailStats.totalResponses,
+                },
+                {
+                  label: "Interview Invitations",
+                  val: liveData.emailStats.interviewInvitations,
+                },
+                { label: "Rejections", val: liveData.emailStats.rejections },
+                {
+                  label: "Confirmations",
+                  val: liveData.emailStats.applicationConfirmations,
+                },
+                {
+                  label: "Pending Responses",
+                  val: liveData.emailStats.pendingResponses,
+                },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="rounded-lg border bg-muted/20 p-3"
+                >
+                  <p className="text-[11px] text-muted-foreground">
+                    {stat.label}
+                  </p>
+                  <p className="mt-1 text-lg font-semibold text-foreground">
+                    {stat.val}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            {liveData.recentEmails && liveData.recentEmails.length > 0 ? (
+              <div className="divide-y divide-border rounded-lg border">
+                {liveData.recentEmails.map((em) => (
+                  <Link
+                    key={em.id}
+                    href="/emails"
+                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs hover:bg-accent/40"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-foreground">
+                        {em.subject}
+                      </p>
+                      <p className="truncate text-muted-foreground">
+                        {em.sender}
+                      </p>
+                    </div>
+                    <Badge variant="outline" className="shrink-0 text-[10px]">
+                      {em.category.replace(/_/g, " ")}
+                    </Badge>
+                  </Link>
+                ))}
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
     </div>
   );
 }

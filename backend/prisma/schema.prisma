@@ -51,6 +51,15 @@ enum EmailDirection {
   OUTBOUND
 }
 
+enum EmailCategory {
+  APPLICATION_CONFIRMATION
+  INTERVIEW_INVITATION
+  ASSESSMENT
+  REJECTION
+  OFFER_LETTER
+  OTHER
+}
+
 model User {
   id           String   @id @default(cuid())
   email        String   @unique
@@ -71,6 +80,7 @@ model User {
   notifications      Notification[]
   automationSettings AutomationSetting?
   discoveryRuns      DiscoveryRun[]
+  gmailConnection    GmailConnection?
 
   @@index([email])
 }
@@ -275,23 +285,49 @@ model ApplicationLog {
 }
 
 model EmailMessage {
-  id            String         @id @default(cuid())
-  userId        String
-  applicationId String?
-  sender        String
-  recipient     String
-  subject       String
-  bodyPreview   String
-  direction     EmailDirection @default(INBOUND)
-  isRead        Boolean        @default(false)
-  receivedAt    DateTime       @default(now())
-  createdAt     DateTime       @default(now())
+  id                String         @id @default(cuid())
+  userId            String
+  applicationId     String?
+  externalMessageId String?
+  threadId          String?
+  sender            String
+  recipient         String
+  subject           String
+  bodyPreview       String
+  direction         EmailDirection @default(INBOUND)
+  category          EmailCategory  @default(OTHER)
+  matchConfidence   Float?
+  autoUpdatedStatus Boolean        @default(false)
+  suggestedReply    String?
+  replyApproved     Boolean        @default(false)
+  replySent         Boolean        @default(false)
+  replySentAt       DateTime?
+  isRead            Boolean        @default(false)
+  receivedAt        DateTime       @default(now())
+  createdAt         DateTime       @default(now())
 
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   application Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
 
+  @@unique([userId, externalMessageId])
   @@index([userId, receivedAt])
+  @@index([userId, category])
   @@index([applicationId])
+}
+
+model GmailConnection {
+  id                    String    @id @default(cuid())
+  userId                String    @unique
+  gmailAddress          String?
+  encryptedAccessToken  String
+  encryptedRefreshToken String?
+  scope                 String
+  expiresAt             DateTime?
+  lastSyncedAt          DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Notification {

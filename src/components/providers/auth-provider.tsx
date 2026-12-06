@@ -15,6 +15,7 @@ export interface AuthUser {
   } | null;
   _count?: {
     notifications?: number;
+    emailMessages?: number;
   };
 }
 

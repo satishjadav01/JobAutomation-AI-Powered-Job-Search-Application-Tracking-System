@@ -26,6 +26,17 @@ const envSchema = z.object({
   GEMINI_MODEL: z.string().default("gemini-2.5-flash"),
   OPENAI_API_KEY: z.string().optional(),
   OPENAI_MODEL: z.string().default("gpt-4o-mini"),
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  GOOGLE_REDIRECT_URI: z
+    .string()
+    .default("http://127.0.0.1:4000/api/emails/oauth/callback"),
+  FRONTEND_URL: z.string().default("http://localhost:3000"),
+  TOKEN_ENCRYPTION_KEY: z.string().optional(),
+  GMAIL_API_BASE: z.string().default("https://gmail.googleapis.com/gmail/v1"),
+  GOOGLE_OAUTH_TOKEN_URL: z
+    .string()
+    .default("https://oauth2.googleapis.com/token"),
 });
 
 const parsed = envSchema.safeParse(process.env);

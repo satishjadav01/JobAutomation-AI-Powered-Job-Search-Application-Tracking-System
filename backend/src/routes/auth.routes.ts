@@ -195,6 +195,7 @@ authRouter.get("/me", requireAuth, async (req, res, next) => {
         _count: {
           select: {
             notifications: { where: { isRead: false } },
+            emailMessages: { where: { isRead: false, direction: "INBOUND" } },
           },
         },
       },

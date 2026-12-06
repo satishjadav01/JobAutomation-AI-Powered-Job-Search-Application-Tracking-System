@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Compass } from "lucide-react";
+import { useAuth } from "@/components/providers/auth-provider";
 import { Badge } from "@/components/ui/badge";
 import { NAV_GROUPS } from "@/config/navigation";
 import { cn } from "@/lib/utils";
@@ -13,6 +14,8 @@ interface SidebarNavProps {
 
 export function SidebarNav({ onNavigate }: SidebarNavProps) {
   const pathname = usePathname();
+  const { user } = useAuth();
+  const unreadEmails = user?._count?.emailMessages ?? 0;
 
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
@@ -75,7 +78,15 @@ export function SidebarNav({ onNavigate }: SidebarNavProps) {
                           : "text-muted-foreground group-hover:text-foreground"
                       )}
                     />
-                    <span className="truncate">{item.title}</span>
+                    <span className="flex-1 truncate">{item.title}</span>
+                    {item.href === "/emails" && unreadEmails > 0 ? (
+                      <Badge
+                        variant="default"
+                        className="ml-auto px-1.5 py-0 text-[10px]"
+                      >
+                        {unreadEmails}
+                      </Badge>
+                    ) : null}
                   </Link>
                 );
               })}

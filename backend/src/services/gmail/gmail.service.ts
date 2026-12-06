@@ -1,0 +1,748 @@
+import { ApplicationStatus, EmailCategory, EmailDirection } from "@prisma/client";
+import jwt from "jsonwebtoken";
+import { env } from "../../config/env";
+import { decryptSecret, encryptSecret } from "../../lib/crypto";
+import { AppError, BadRequestError, NotFoundError } from "../../lib/errors";
+import { prisma } from "../../lib/prisma";
+import {
+  classifyEmployerEmail,
+  generateSuggestedReply,
+  matchEmailToApplication,
+} from "./email-classifier";
+
+const GMAIL_MIN_SCOPES = [
+  "https://www.googleapis.com/auth/gmail.readonly",
+  "https://www.googleapis.com/auth/gmail.send",
+];
+
+const CONFIDENT_MATCH_THRESHOLD = 0.7;
+
+export interface GmailStatusSummary {
+  oauthConfigured: boolean;
+  connected: boolean;
+  gmailAddress: string | null;
+  scope: string | null;
+  lastSyncedAt: Date | null;
+  reason?: string;
+}
+
+export interface EmailDashboardStats {
+  totalResponses: number;
+  interviewInvitations: number;
+  rejections: number;
+  applicationConfirmations: number;
+  assessments: number;
+  offerLetters: number;
+  pendingResponses: number;
+  unreadCount: number;
+}
+
+function isOAuthConfigured(): boolean {
+  return Boolean(
+    env.GOOGLE_CLIENT_ID?.trim() && env.GOOGLE_CLIENT_SECRET?.trim()
+  );
+}
+
+export async function getGmailOAuthStatus(
+  userId: string
+): Promise<GmailStatusSummary> {
+  const connection = await prisma.gmailConnection.findUnique({
+    where: { userId },
+    select: {
+      gmailAddress: true,
+      scope: true,
+      lastSyncedAt: true,
+    },
+  });
+
+  const oauthConfigured = isOAuthConfigured();
+
+  return {
+    oauthConfigured,
+    connected: Boolean(connection),
+    gmailAddress: connection?.gmailAddress ?? null,
+    scope: connection?.scope ?? null,
+    lastSyncedAt: connection?.lastSyncedAt ?? null,
+    ...(oauthConfigured
+      ? {}
+      : {
+          reason:
+            "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not configured in backend/.env.",
+        }),
+  };
+}
+
+export function buildGmailAuthUrl(userId: string): string {
+  if (!isOAuthConfigured()) {
+    throw new AppError(
+      "Gmail OAuth 2.0 credentials (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET) are not configured in backend/.env.",
+      503,
+      "GMAIL_OAUTH_UNCONFIGURED"
+    );
+  }
+
+  const state = jwt.sign(
+    { sub: userId, purpose: "gmail_oauth" },
+    env.JWT_SECRET,
+    { expiresIn: "10m" }
+  );
+
+  const params = new URLSearchParams({
+    client_id: env.GOOGLE_CLIENT_ID!.trim(),
+    redirect_uri: env.GOOGLE_REDIRECT_URI,
+    response_type: "code",
+    scope: GMAIL_MIN_SCOPES.join(" "),
+    access_type: "offline",
+    prompt: "consent",
+    include_granted_scopes: "true",
+    state,
+  });
+
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+}
+
+export async function handleGmailOAuthCallback(params: {
+  code: string;
+  state: string;
+}): Promise<{ userId: string; gmailAddress: string | null }> {
+  if (!isOAuthConfigured()) {
+    throw new AppError(
+      "Gmail OAuth 2.0 credentials are not configured.",
+      503,
+      "GMAIL_OAUTH_UNCONFIGURED"
+    );
+  }
+
+  let userId = "";
+  try {
+    const decoded = jwt.verify(params.state, env.JWT_SECRET) as {
+      sub?: string;
+      purpose?: string;
+    };
+    if (!decoded.sub || decoded.purpose !== "gmail_oauth") {
+      throw new Error("Invalid OAuth state");
+    }
+    userId = decoded.sub;
+  } catch {
+    throw new BadRequestError("Invalid or expired Gmail OAuth state token");
+  }
+
+  const tokenRes = await fetch(env.GOOGLE_OAUTH_TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      code: params.code,
+      client_id: env.GOOGLE_CLIENT_ID!.trim(),
+      client_secret: env.GOOGLE_CLIENT_SECRET!.trim(),
+      redirect_uri: env.GOOGLE_REDIRECT_URI,
+      grant_type: "authorization_code",
+    }),
+  });
+
+  if (!tokenRes.ok) {
+    const errBody = await tokenRes.text().catch(() => "");
+    throw new AppError(
+      `Failed to exchange Google OAuth code (HTTP ${tokenRes.status}): ${errBody.slice(0, 200)}`,
+      502,
+      "GMAIL_OAUTH_EXCHANGE_FAILED"
+    );
+  }
+
+  const tokenJson = (await tokenRes.json()) as {
+    access_token: string;
+    refresh_token?: string;
+    expires_in?: number;
+    scope?: string;
+  };
+
+  let gmailAddress: string | null = null;
+  try {
+    const profileRes = await fetch(`${env.GMAIL_API_BASE}/users/me/profile`, {
+      headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+    });
+    if (profileRes.ok) {
+      const profileJson = (await profileRes.json()) as {
+        emailAddress?: string;
+      };
+      gmailAddress = profileJson.emailAddress ?? null;
+    }
+  } catch {
+    // Non-fatal if profile read fails
+  }
+
+  const expiresAt = tokenJson.expires_in
+    ? new Date(Date.now() + tokenJson.expires_in * 1000)
+    : null;
+
+  const existing = await prisma.gmailConnection.findUnique({
+    where: { userId },
+    select: { encryptedRefreshToken: true },
+  });
+
+  await prisma.gmailConnection.upsert({
+    where: { userId },
+    update: {
+      gmailAddress,
+      encryptedAccessToken: encryptSecret(tokenJson.access_token),
+      ...(tokenJson.refresh_token
+        ? { encryptedRefreshToken: encryptSecret(tokenJson.refresh_token) }
+        : existing?.encryptedRefreshToken
+          ? {}
+          : {}),
+      scope: tokenJson.scope ?? GMAIL_MIN_SCOPES.join(" "),
+      expiresAt,
+    },
+    create: {
+      userId,
+      gmailAddress,
+      encryptedAccessToken: encryptSecret(tokenJson.access_token),
+      encryptedRefreshToken: tokenJson.refresh_token
+        ? encryptSecret(tokenJson.refresh_token)
+        : null,
+      scope: tokenJson.scope ?? GMAIL_MIN_SCOPES.join(" "),
+      expiresAt,
+    },
+  });
+
+  await prisma.notification.create({
+    data: {
+      userId,
+      title: "Gmail connected via OAuth 2.0",
+      description: gmailAddress
+        ? `Authorized read-only & approved-reply access for ${gmailAddress}.`
+        : "Authorized Gmail OAuth 2.0 connection.",
+      href: "/emails",
+    },
+  });
+
+  return { userId, gmailAddress };
+}
+
+async function getValidGmailAccessToken(userId: string): Promise<{
+  accessToken: string;
+  gmailAddress: string | null;
+}> {
+  const connection = await prisma.gmailConnection.findUnique({
+    where: { userId },
+  });
+  if (!connection) {
+    throw new AppError(
+      "Gmail is not connected. Connect your Gmail account using OAuth 2.0 first.",
+      400,
+      "GMAIL_NOT_CONNECTED"
+    );
+  }
+
+  const needsRefresh =
+    connection.expiresAt &&
+    connection.expiresAt.getTime() - Date.now() < 60 * 1000;
+
+  if (!needsRefresh) {
+    return {
+      accessToken: decryptSecret(connection.encryptedAccessToken),
+      gmailAddress: connection.gmailAddress,
+    };
+  }
+
+  if (!connection.encryptedRefreshToken || !isOAuthConfigured()) {
+    return {
+      accessToken: decryptSecret(connection.encryptedAccessToken),
+      gmailAddress: connection.gmailAddress,
+    };
+  }
+
+  const refreshToken = decryptSecret(connection.encryptedRefreshToken);
+  const refreshRes = await fetch(env.GOOGLE_OAUTH_TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID!.trim(),
+      client_secret: env.GOOGLE_CLIENT_SECRET!.trim(),
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    }),
+  });
+
+  if (!refreshRes.ok) {
+    throw new AppError(
+      "Gmail access token expired and refresh failed. Please reconnect Gmail.",
+      401,
+      "GMAIL_TOKEN_EXPIRED"
+    );
+  }
+
+  const refreshJson = (await refreshRes.json()) as {
+    access_token: string;
+    expires_in?: number;
+  };
+
+  await prisma.gmailConnection.update({
+    where: { userId },
+    data: {
+      encryptedAccessToken: encryptSecret(refreshJson.access_token),
+      expiresAt: refreshJson.expires_in
+        ? new Date(Date.now() + refreshJson.expires_in * 1000)
+        : null,
+    },
+  });
+
+  return {
+    accessToken: refreshJson.access_token,
+    gmailAddress: connection.gmailAddress,
+  };
+}
+
+function decodeBase64Url(input: string | undefined): string {
+  if (!input) return "";
+  const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
+  return Buffer.from(normalized, "base64").toString("utf8");
+}
+
+interface GmailMessagePayload {
+  id: string;
+  threadId?: string;
+  internalDate?: string;
+  snippet?: string;
+  payload?: {
+    headers?: { name: string; value: string }[];
+    body?: { data?: string };
+    parts?: { mimeType?: string; body?: { data?: string } }[];
+  };
+}
+
+function extractBodyText(msg: GmailMessagePayload): string {
+  const plainPart = msg.payload?.parts?.find(
+    (p) => p.mimeType === "text/plain" && p.body?.data
+  );
+  if (plainPart?.body?.data) {
+    return decodeBase64Url(plainPart.body.data).slice(0, 3500);
+  }
+  if (msg.payload?.body?.data) {
+    return decodeBase64Url(msg.payload.body.data).slice(0, 3500);
+  }
+  return msg.snippet ?? "";
+}
+
+export async function processAndStoreInboundEmail(params: {
+  userId: string;
+  externalMessageId?: string;
+  threadId?: string;
+  sender: string;
+  recipient: string;
+  subject: string;
+  bodyPreview: string;
+  receivedAt?: Date;
+  explicitApplicationId?: string;
+}) {
+  if (params.externalMessageId) {
+    const existing = await prisma.emailMessage.findFirst({
+      where: {
+        userId: params.userId,
+        externalMessageId: params.externalMessageId,
+      },
+    });
+    if (existing) {
+      return { email: existing, duplicate: true, statusUpdated: false };
+    }
+  }
+
+  const [user, applications] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: params.userId },
+      select: { fullName: true },
+    }),
+    prisma.application.findMany({
+      where: { userId: params.userId },
+      include: {
+        job: {
+          include: {
+            company: { select: { name: true, website: true } },
+          },
+        },
+      },
+    }),
+  ]);
+
+  const classification = classifyEmployerEmail({
+    sender: params.sender,
+    subject: params.subject,
+    body: params.bodyPreview,
+  });
+
+  let matchedApp = params.explicitApplicationId
+    ? applications.find((a) => a.id === params.explicitApplicationId) ?? null
+    : null;
+
+  let confidence = matchedApp ? 1.0 : 0;
+  if (!matchedApp) {
+    const match = matchEmailToApplication(
+      {
+        sender: params.sender,
+        subject: params.subject,
+        body: params.bodyPreview,
+      },
+      applications
+    );
+    if (match.applicationId) {
+      matchedApp =
+        applications.find((a) => a.id === match.applicationId) ?? null;
+      confidence = match.confidence;
+    }
+  }
+
+  const matchedCompany = matchedApp
+    ? (matchedApp.companyName ?? matchedApp.job.company.name)
+    : null;
+  const matchedTitle = matchedApp
+    ? (matchedApp.jobTitle ?? matchedApp.job.title)
+    : null;
+
+  const shouldAutoUpdate = Boolean(
+    matchedApp &&
+      confidence >= CONFIDENT_MATCH_THRESHOLD &&
+      classification.targetStatus !== null
+  );
+
+  const suggestedReply = generateSuggestedReply({
+    candidateName: user?.fullName ?? "Candidate",
+    category: classification.category,
+    companyName: matchedCompany,
+    jobTitle: matchedTitle,
+    subject: params.subject,
+  });
+
+  const result = await prisma.$transaction(async (tx) => {
+    const email = await tx.emailMessage.create({
+      data: {
+        userId: params.userId,
+        applicationId: matchedApp?.id,
+        externalMessageId: params.externalMessageId,
+        threadId: params.threadId,
+        sender: params.sender,
+        recipient: params.recipient,
+        subject: params.subject,
+        bodyPreview: params.bodyPreview.slice(0, 4000),
+        direction: EmailDirection.INBOUND,
+        category: classification.category,
+        matchConfidence: matchedApp ? confidence : null,
+        autoUpdatedStatus: shouldAutoUpdate,
+        suggestedReply,
+        replyApproved: false,
+        replySent: false,
+        isRead: false,
+        receivedAt: params.receivedAt ?? new Date(),
+      },
+      include: {
+        application: {
+          include: { job: { include: { company: true } } },
+        },
+      },
+    });
+
+    let statusUpdated = false;
+    if (shouldAutoUpdate && matchedApp && classification.targetStatus) {
+      const nextStatus =
+        classification.category === EmailCategory.APPLICATION_CONFIRMATION &&
+        (matchedApp.status === ApplicationStatus.INTERVIEW ||
+          matchedApp.status === ApplicationStatus.SELECTED ||
+          matchedApp.status === ApplicationStatus.UNDER_REVIEW)
+          ? matchedApp.status
+          : classification.targetStatus;
+
+      await tx.application.update({
+        where: { id: matchedApp.id },
+        data: {
+          status: nextStatus,
+          employerResponse: classification.employerResponseSummary,
+          ...(classification.category === EmailCategory.APPLICATION_CONFIRMATION
+            ? {
+                submissionConfirmed: true,
+                submissionConfirmedAt:
+                  matchedApp.submissionConfirmedAt ?? new Date(),
+              }
+            : {}),
+        },
+      });
+
+      await tx.applicationLog.create({
+        data: {
+          userId: params.userId,
+          applicationId: matchedApp.id,
+          category: "RESPONSE",
+          title: `Email detected (${classification.category.replace(/_/g, " ")}) — ${matchedCompany}`,
+          description: `Matched "${params.subject}" (${Math.round(confidence * 100)}% confidence) and updated status to ${nextStatus}.`,
+          status:
+            nextStatus === ApplicationStatus.INTERVIEW ||
+            nextStatus === ApplicationStatus.SELECTED
+              ? "ATTENTION"
+              : "COMPLETED",
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: params.userId,
+          title: `${matchedCompany}: ${classification.employerResponseSummary}`,
+          description: `Status automatically updated to ${nextStatus} from "${params.subject}".`,
+          href: "/emails",
+        },
+      });
+
+      statusUpdated = true;
+    }
+
+    return { email, duplicate: false, statusUpdated };
+  });
+
+  return result;
+}
+
+export async function syncGmailMessages(
+  userId: string,
+  maxResults = 15
+): Promise<{
+  syncedCount: number;
+  skippedDuplicates: number;
+  autoUpdatedApplications: number;
+}> {
+  const { accessToken, gmailAddress } = await getValidGmailAccessToken(userId);
+
+  const listQuery = encodeURIComponent(
+    "application OR interview OR assessment OR offer OR thank you for applying OR unfortunately"
+  );
+  const listRes = await fetch(
+    `${env.GMAIL_API_BASE}/users/me/messages?maxResults=${maxResults}&q=${listQuery}`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (!listRes.ok) {
+    throw new AppError(
+      `Failed to read Gmail messages (HTTP ${listRes.status})`,
+      502,
+      "GMAIL_READ_FAILED"
+    );
+  }
+
+  const listJson = (await listRes.json()) as {
+    messages?: { id: string; threadId?: string }[];
+  };
+
+  let syncedCount = 0;
+  let skippedDuplicates = 0;
+  let autoUpdatedApplications = 0;
+
+  for (const ref of listJson.messages ?? []) {
+    const msgRes = await fetch(
+      `${env.GMAIL_API_BASE}/users/me/messages/${encodeURIComponent(ref.id)}?format=full`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    if (!msgRes.ok) continue;
+
+    const msg = (await msgRes.json()) as GmailMessagePayload;
+    const headers = msg.payload?.headers ?? [];
+    const getHeader = (name: string) =>
+      headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value;
+
+    const sender = getHeader("From") ?? "unknown@employer.com";
+    const recipient = getHeader("To") ?? gmailAddress ?? "me";
+    const subject = getHeader("Subject") ?? "(No Subject)";
+    const bodyPreview = extractBodyText(msg);
+    const receivedAt = msg.internalDate
+      ? new Date(Number(msg.internalDate))
+      : new Date();
+
+    const stored = await processAndStoreInboundEmail({
+      userId,
+      externalMessageId: msg.id,
+      threadId: msg.threadId,
+      sender,
+      recipient,
+      subject,
+      bodyPreview,
+      receivedAt,
+    });
+
+    if (stored.duplicate) {
+      skippedDuplicates += 1;
+    } else {
+      syncedCount += 1;
+      if (stored.statusUpdated) autoUpdatedApplications += 1;
+    }
+  }
+
+  await prisma.gmailConnection.update({
+    where: { userId },
+    data: { lastSyncedAt: new Date() },
+  });
+
+  return { syncedCount, skippedDuplicates, autoUpdatedApplications };
+}
+
+export async function sendApprovedEmailReply(params: {
+  userId: string;
+  emailId: string;
+  approved: boolean;
+  replyText?: string;
+}) {
+  if (!params.approved) {
+    throw new BadRequestError(
+      "Explicit user approval (approved: true) is required before sending an email reply."
+    );
+  }
+
+  const email = await prisma.emailMessage.findFirst({
+    where: { id: params.emailId, userId: params.userId },
+  });
+  if (!email) {
+    throw new NotFoundError("Email message not found");
+  }
+
+  const bodyText = (params.replyText ?? email.suggestedReply ?? "").trim();
+  if (!bodyText) {
+    throw new BadRequestError("Reply content cannot be empty");
+  }
+
+  const { accessToken, gmailAddress } = await getValidGmailAccessToken(
+    params.userId
+  );
+
+  const replySubject = email.subject.toLowerCase().startsWith("re:")
+    ? email.subject
+    : `Re: ${email.subject}`;
+
+  const rawMime = [
+    `To: ${email.sender}`,
+    `Subject: ${replySubject}`,
+    `Content-Type: text/plain; charset="UTF-8"`,
+    ``,
+    bodyText,
+  ].join("\r\n");
+
+  const encodedRaw = Buffer.from(rawMime, "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+
+  const sendRes = await fetch(`${env.GMAIL_API_BASE}/users/me/messages/send`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      raw: encodedRaw,
+      ...(email.threadId ? { threadId: email.threadId } : {}),
+    }),
+  });
+
+  if (!sendRes.ok) {
+    throw new AppError(
+      `Gmail API failed to send approved reply (HTTP ${sendRes.status})`,
+      502,
+      "GMAIL_SEND_FAILED"
+    );
+  }
+
+  const now = new Date();
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.emailMessage.update({
+      where: { id: email.id },
+      data: {
+        suggestedReply: bodyText,
+        replyApproved: true,
+        replySent: true,
+        replySentAt: now,
+        isRead: true,
+      },
+      include: {
+        application: {
+          include: { job: { include: { company: true } } },
+        },
+      },
+    });
+
+    await tx.emailMessage.create({
+      data: {
+        userId: params.userId,
+        applicationId: email.applicationId,
+        threadId: email.threadId,
+        sender: gmailAddress ?? email.recipient,
+        recipient: email.sender,
+        subject: replySubject,
+        bodyPreview: bodyText,
+        direction: EmailDirection.OUTBOUND,
+        category: email.category,
+        isRead: true,
+        receivedAt: now,
+      },
+    });
+
+    await tx.applicationLog.create({
+      data: {
+        userId: params.userId,
+        applicationId: email.applicationId,
+        category: "RESPONSE",
+        title: `Approved reply sent to ${email.sender}`,
+        description: `Sent user-approved reply for "${replySubject}".`,
+        status: "COMPLETED",
+      },
+    });
+
+    return updated;
+  });
+}
+
+export async function getEmailDashboardStats(
+  userId: string
+): Promise<EmailDashboardStats> {
+  const [inbound, pendingAppsCount] = await Promise.all([
+    prisma.emailMessage.findMany({
+      where: { userId, direction: EmailDirection.INBOUND },
+      select: { category: true, isRead: true },
+    }),
+    prisma.application.count({
+      where: {
+        userId,
+        status: { in: ["APPLIED", "UNDER_REVIEW"] },
+      },
+    }),
+  ]);
+
+  let interviewInvitations = 0;
+  let rejections = 0;
+  let applicationConfirmations = 0;
+  let assessments = 0;
+  let offerLetters = 0;
+  let unreadCount = 0;
+
+  for (const item of inbound) {
+    if (!item.isRead) unreadCount += 1;
+    if (item.category === EmailCategory.INTERVIEW_INVITATION) {
+      interviewInvitations += 1;
+    } else if (item.category === EmailCategory.REJECTION) {
+      rejections += 1;
+    } else if (item.category === EmailCategory.APPLICATION_CONFIRMATION) {
+      applicationConfirmations += 1;
+    } else if (item.category === EmailCategory.ASSESSMENT) {
+      assessments += 1;
+    } else if (item.category === EmailCategory.OFFER_LETTER) {
+      offerLetters += 1;
+    }
+  }
+
+  return {
+    totalResponses: inbound.length,
+    interviewInvitations,
+    rejections,
+    applicationConfirmations,
+    assessments,
+    offerLetters,
+    pendingResponses: pendingAppsCount,
+    unreadCount,
+  };
+}
