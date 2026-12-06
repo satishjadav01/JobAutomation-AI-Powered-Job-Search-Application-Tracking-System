@@ -33,7 +33,7 @@ export default function RegisterPage() {
     setSubmitting(true);
     try {
       await register(fullName, email, password);
-      router.push("/");
+      router.push("/dashboard");
     } catch (err) {
       setError(
         err instanceof ApiError

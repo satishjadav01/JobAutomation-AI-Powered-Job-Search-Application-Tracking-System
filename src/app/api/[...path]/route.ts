@@ -63,7 +63,7 @@ async function proxyRequest(
         success: false,
         error: {
           code: "BACKEND_UNREACHABLE",
-          message: "Unable to reach the JobPilot AI backend service.",
+          message: `Express backend is not running at ${BACKEND_URL}. Start it with: cd backend && npm run dev`,
         },
       },
       { status: 502 }

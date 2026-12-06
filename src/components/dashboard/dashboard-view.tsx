@@ -291,7 +291,7 @@ export function DashboardView() {
     setWorkModeFilter("All");
     setTimelineCategory("All");
     if (urlQuery) {
-      router.replace("/");
+      router.replace("/dashboard");
     }
   };
 
@@ -376,7 +376,7 @@ export function DashboardView() {
                 aria-label="Clear search"
                 onClick={() => {
                   setSearchQuery("");
-                  if (urlQuery) router.replace("/");
+                  if (urlQuery) router.replace("/dashboard");
                 }}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               >

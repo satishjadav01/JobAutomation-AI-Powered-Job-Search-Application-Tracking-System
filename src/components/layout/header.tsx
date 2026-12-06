@@ -16,19 +16,17 @@ export function Header() {
   const [query, setQuery] = React.useState("");
 
   const currentRoute =
-    ALL_NAV_ITEMS.find((item) =>
-      item.href === "/"
-        ? pathname === "/"
-        : pathname === item.href || pathname.startsWith(`${item.href}/`)
+    ALL_NAV_ITEMS.find(
+      (item) => pathname === item.href || pathname.startsWith(`${item.href}/`)
     ) ?? ALL_NAV_ITEMS[0];
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
     if (trimmed) {
-      router.push(`/?q=${encodeURIComponent(trimmed)}`);
+      router.push(`/dashboard?q=${encodeURIComponent(trimmed)}`);
     } else {
-      router.push("/");
+      router.push("/dashboard");
     }
   };
 

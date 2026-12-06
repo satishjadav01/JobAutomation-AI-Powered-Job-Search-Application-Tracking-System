@@ -16,15 +16,20 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}/api`;
 
-  const testEmail = `e2e_${Date.now()}@jobpilot.ai`;
+  const ts = Date.now();
+  const testEmail = `e2e_${ts}@jobpilot.ai`;
+  const otherEmail = `other_${ts}@jobpilot.ai`;
   const testPassword = "StrongPassword123!";
   let token = "";
+  let otherToken = "";
   let userId = "";
+  let otherUserId = "";
   let createdJobId = "";
   let createdJob2Id = "";
   let createdResumeId = "";
   let createdSkillId = "";
   let createdAppId = "";
+  let createdEmailId = "";
 
   async function request<T>(
     path: string,
@@ -44,27 +49,51 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
   }
 
   t.after(async () => {
-    if (userId) {
-      await prisma.user.delete({ where: { id: userId } }).catch(() => undefined);
+    for (const id of [userId, otherUserId]) {
+      if (id) {
+        await prisma.user.delete({ where: { id } }).catch(() => undefined);
+      }
     }
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await prisma.$disconnect();
   });
 
-  await t.test("GET /api/health returns ok and connected database", async () => {
+  await t.test("GET /api/health & 404 & malformed JSON handling", async () => {
     const res = await request<{ status: string; database: string }>("/health");
     assert.equal(res.status, 200);
     assert.equal(res.body.success, true);
     assert.equal(res.body.data?.database, "connected");
+
+    const notFound = await request("/does-not-exist");
+    assert.equal(notFound.status, 404);
+    assert.equal(notFound.body.error?.code, "ROUTE_NOT_FOUND");
+
+    const rawRes = await fetch(`${baseUrl}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{bad-json",
+    });
+    assert.equal(rawRes.status, 400);
+    const rawJson = (await rawRes.json()) as ApiJson;
+    assert.equal(rawJson.error?.code, "INVALID_JSON");
   });
 
   await t.test("Protected endpoints reject unauthenticated requests", async () => {
-    const res = await request("/jobs");
-    assert.equal(res.status, 401);
-    assert.equal(res.body.success, false);
+    for (const path of [
+      "/auth/me",
+      "/profile",
+      "/jobs",
+      "/applications",
+      "/dashboard/summary",
+      "/notifications",
+      "/emails",
+    ]) {
+      const res = await request(path);
+      assert.equal(res.status, 401, `Expected 401 for ${path}`);
+    }
   });
 
-  await t.test("POST /api/auth/register validates and creates user", async () => {
+  await t.test("POST /api/auth/register validates and creates users", async () => {
     const invalid = await request("/auth/register", {
       method: "POST",
       body: JSON.stringify({ fullName: "A", email: "bad", password: "123" }),
@@ -89,6 +118,21 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
 
     userId = created.body.data!.user.id;
     token = created.body.data!.token;
+
+    const other = await request<{
+      user: { id: string };
+      token: string;
+    }>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        fullName: "Other User",
+        email: otherEmail,
+        password: testPassword,
+      }),
+    });
+    assert.equal(other.status, 201);
+    otherUserId = other.body.data!.user.id;
+    otherToken = other.body.data!.token;
 
     const dup = await request("/auth/register", {
       method: "POST",
@@ -121,6 +165,16 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
   });
 
   await t.test("Profile, skills, resumes, and automation settings CRUD", async () => {
+    const badSalary = await request(
+      "/profile",
+      {
+        method: "PUT",
+        body: JSON.stringify({ targetSalaryMin: 250000, targetSalaryMax: 100000 }),
+      },
+      token
+    );
+    assert.equal(badSalary.status, 400);
+
     const updateProfile = await request<{ profile: { targetRole: string } }>(
       "/profile",
       {
@@ -129,6 +183,7 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
           fullName: "Test Staff Engineer",
           targetRole: "Staff Backend Engineer",
           location: "Remote",
+          linkedinUrl: "",
         }),
       },
       token
@@ -165,6 +220,17 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
     assert.equal(resume.status, 201);
     createdResumeId = resume.body.data!.id;
 
+    const resumes = await request<{ id: string }[]>("/profile/resumes", {}, token);
+    assert.equal(resumes.status, 200);
+    assert.equal(resumes.body.data?.length, 1);
+
+    const settingsGet = await request<{ dailyApplicationLimit: number }>(
+      "/profile/settings",
+      {},
+      token
+    );
+    assert.equal(settingsGet.status, 200);
+
     const settings = await request<{ dailyApplicationLimit: number }>(
       "/profile/settings",
       {
@@ -175,17 +241,25 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
     );
     assert.equal(settings.status, 200);
     assert.equal(settings.body.data?.dailyApplicationLimit, 15);
-
-    const fullProfile = await request<{
-      skills: { id: string }[];
-      resumes: { id: string }[];
-    }>("/profile", {}, token);
-    assert.equal(fullProfile.status, 200);
-    assert.equal(fullProfile.body.data?.skills.length, 1);
-    assert.equal(fullProfile.body.data?.resumes.length, 1);
   });
 
-  await t.test("Jobs CRUD and filtering", async () => {
+  await t.test("Jobs CRUD, validation, filtering, and ownership isolation", async () => {
+    const badJobSalary = await request(
+      "/jobs",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          title: "Invalid Salary Job",
+          companyName: "TestCorp",
+          location: "Remote",
+          salaryMin: 200000,
+          salaryMax: 100000,
+        }),
+      },
+      token
+    );
+    assert.equal(badJobSalary.status, 400);
+
     const job1 = await request<{ id: string; title: string }>(
       "/jobs",
       {
@@ -196,6 +270,8 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
           location: "San Francisco, CA",
           workMode: "REMOTE",
           salaryDisplay: "$200k - $240k",
+          companyWebsite: "",
+          sourceUrl: "",
           matchScore: 95,
           isSaved: true,
         }),
@@ -204,6 +280,17 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
     );
     assert.equal(job1.status, 201);
     createdJobId = job1.body.data!.id;
+
+    const getSingle = await request<{ id: string }>(
+      `/jobs/${createdJobId}`,
+      {},
+      token
+    );
+    assert.equal(getSingle.status, 200);
+
+    // Other user cannot read or mutate this job
+    const crossRead = await request(`/jobs/${createdJobId}`, {}, otherToken);
+    assert.equal(crossRead.status, 404);
 
     const job2 = await request<{ id: string }>(
       "/jobs",
@@ -233,7 +320,7 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
       `/jobs/${createdJobId}`,
       {
         method: "PATCH",
-        body: JSON.stringify({ status: "SHORTLISTED" }),
+        body: JSON.stringify({ status: "SHORTLISTED", sourceUrl: "" }),
       },
       token
     );
@@ -244,14 +331,14 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
     assert.equal(del.status, 200);
   });
 
-  await t.test("Applications CRUD, stats, dashboard, notifications, emails", async () => {
+  await t.test("Applications CRUD, empty-string FK handling, dashboard, notifications, emails", async () => {
     const appRes = await request<{ id: string; status: string }>(
       "/applications",
       {
         method: "POST",
         body: JSON.stringify({
           jobId: createdJobId,
-          resumeId: createdResumeId,
+          resumeId: "",
           status: "PENDING",
           employerResponse: "Submitted via Greenhouse",
         }),
@@ -261,11 +348,27 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
     assert.equal(appRes.status, 201);
     createdAppId = appRes.body.data!.id;
 
+    const appsList = await request<{ items: { id: string }[]; total: number }>(
+      "/applications?status=PENDING",
+      {},
+      token
+    );
+    assert.equal(appsList.status, 200);
+    assert.equal(appsList.body.data?.total, 1);
+
+    const appDetail = await request<{ id: string }>(
+      `/applications/${createdAppId}`,
+      {},
+      token
+    );
+    assert.equal(appDetail.status, 200);
+
     const updatedApp = await request<{ status: string }>(
       `/applications/${createdAppId}`,
       {
         method: "PATCH",
         body: JSON.stringify({
+          resumeId: createdResumeId,
           status: "INTERVIEW",
           employerResponse: "Recruiter screen booked",
         }),
@@ -283,14 +386,15 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
     assert.equal(stats.status, 200);
     assert.equal(stats.body.data?.interviews, 1);
 
-    const dashboard = await request<{
-      metrics: { totalJobsFound: number; interviews: number };
-      logs: unknown[];
-    }>("/dashboard/summary?range=30d", {}, token);
-    assert.equal(dashboard.status, 200);
-    assert.equal(dashboard.body.data?.metrics.totalJobsFound, 1);
-    assert.equal(dashboard.body.data?.metrics.interviews, 1);
-    assert.ok((dashboard.body.data?.logs.length ?? 0) >= 2);
+    for (const range of ["7d", "30d", "90d", "all"]) {
+      const dashboard = await request<{
+        metrics: { totalJobsFound: number; interviews: number };
+        logs: unknown[];
+      }>(`/dashboard/summary?range=${range}`, {}, token);
+      assert.equal(dashboard.status, 200);
+      assert.equal(dashboard.body.data?.metrics.totalJobsFound, 1);
+      assert.equal(dashboard.body.data?.metrics.interviews, 1);
+    }
 
     const emailRes = await request<{ id: string }>(
       "/emails",
@@ -307,6 +411,38 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
       token
     );
     assert.equal(emailRes.status, 201);
+    createdEmailId = emailRes.body.data!.id;
+
+    const emailsList = await request<{ id: string }[]>("/emails", {}, token);
+    assert.equal(emailsList.status, 200);
+    assert.equal(emailsList.body.data?.length, 1);
+
+    const readEmail = await request<{ isRead: boolean }>(
+      `/emails/${createdEmailId}/read`,
+      { method: "PATCH" },
+      token
+    );
+    assert.equal(readEmail.status, 200);
+    assert.equal(readEmail.body.data?.isRead, true);
+
+    const delEmail = await request(
+      `/emails/${createdEmailId}`,
+      { method: "DELETE" },
+      token
+    );
+    assert.equal(delEmail.status, 200);
+
+    const notifs = await request<{ id: string }[]>("/notifications", {}, token);
+    assert.equal(notifs.status, 200);
+    assert.ok((notifs.body.data?.length ?? 0) >= 1);
+
+    const readOne = await request<{ isRead: boolean }>(
+      `/notifications/${notifs.body.data![0].id}/read`,
+      { method: "PATCH" },
+      token
+    );
+    assert.equal(readOne.status, 200);
+    assert.equal(readOne.body.data?.isRead, true);
 
     const notifRes = await request<{ updated: boolean }>(
       "/notifications/read-all",

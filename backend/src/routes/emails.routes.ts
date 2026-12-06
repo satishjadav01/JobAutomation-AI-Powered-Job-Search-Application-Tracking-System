@@ -11,7 +11,11 @@ export const emailsRouter = Router();
 emailsRouter.use(requireAuth);
 
 const createEmailSchema = z.object({
-  applicationId: z.string().trim().optional(),
+  applicationId: z
+    .string()
+    .trim()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
   sender: z.string().trim().email(),
   recipient: z.string().trim().email(),
   subject: z.string().trim().min(1).max(240),
@@ -64,6 +68,51 @@ emailsRouter.post(
         },
       });
       res.status(201).json({ success: true, data: email });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+emailsRouter.patch(
+  "/:id/read",
+  validate({ params: z.object({ id: z.string().min(1) }) }),
+  async (req, res, next) => {
+    try {
+      const { id } = req.validated!.params as { id: string };
+      const existing = await prisma.emailMessage.findFirst({
+        where: { id, userId: req.user!.id },
+      });
+      if (!existing) {
+        throw new NotFoundError("Email message not found");
+      }
+
+      const updated = await prisma.emailMessage.update({
+        where: { id },
+        data: { isRead: true },
+      });
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+emailsRouter.delete(
+  "/:id",
+  validate({ params: z.object({ id: z.string().min(1) }) }),
+  async (req, res, next) => {
+    try {
+      const { id } = req.validated!.params as { id: string };
+      const existing = await prisma.emailMessage.findFirst({
+        where: { id, userId: req.user!.id },
+      });
+      if (!existing) {
+        throw new NotFoundError("Email message not found");
+      }
+
+      await prisma.emailMessage.delete({ where: { id } });
+      res.json({ success: true, data: { deletedId: id } });
     } catch (err) {
       next(err);
     }

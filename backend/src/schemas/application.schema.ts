@@ -8,9 +8,15 @@ export const listApplicationsQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).default(0),
 });
 
+const optionalId = z
+  .string()
+  .trim()
+  .optional()
+  .transform((v) => (v && v.length > 0 ? v : undefined));
+
 export const createApplicationSchema = z.object({
   jobId: z.string().trim().min(1, "jobId is required"),
-  resumeId: z.string().trim().optional(),
+  resumeId: optionalId,
   status: z.nativeEnum(ApplicationStatus).default(ApplicationStatus.PENDING),
   employerResponse: z.string().trim().max(300).optional(),
   notes: z.string().trim().max(4000).optional(),
@@ -18,7 +24,12 @@ export const createApplicationSchema = z.object({
 });
 
 export const updateApplicationSchema = z.object({
-  resumeId: z.string().trim().nullable().optional(),
+  resumeId: z
+    .string()
+    .trim()
+    .nullable()
+    .optional()
+    .transform((v) => (v === "" ? null : v)),
   status: z.nativeEnum(ApplicationStatus).optional(),
   employerResponse: z.string().trim().max(300).nullable().optional(),
   notes: z.string().trim().max(4000).nullable().optional(),

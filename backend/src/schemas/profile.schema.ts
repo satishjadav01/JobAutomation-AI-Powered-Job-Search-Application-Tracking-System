@@ -8,19 +8,30 @@ const optionalUrl = z
   .optional()
   .or(z.literal("").transform(() => undefined));
 
-export const updateProfileSchema = z.object({
-  fullName: z.string().trim().min(2).max(100).optional(),
-  headline: z.string().trim().max(160).optional(),
-  location: z.string().trim().max(120).optional(),
-  targetRole: z.string().trim().max(120).optional(),
-  targetSalaryMin: z.coerce.number().int().nonnegative().optional(),
-  targetSalaryMax: z.coerce.number().int().nonnegative().optional(),
-  preferredWorkMode: z.nativeEnum(WorkMode).optional(),
-  bio: z.string().trim().max(2000).optional(),
-  linkedinUrl: optionalUrl,
-  githubUrl: optionalUrl,
-  portfolioUrl: optionalUrl,
-});
+export const updateProfileSchema = z
+  .object({
+    fullName: z.string().trim().min(2).max(100).optional(),
+    headline: z.string().trim().max(160).nullable().optional(),
+    location: z.string().trim().max(120).nullable().optional(),
+    targetRole: z.string().trim().max(120).nullable().optional(),
+    targetSalaryMin: z.coerce.number().int().nonnegative().nullable().optional(),
+    targetSalaryMax: z.coerce.number().int().nonnegative().nullable().optional(),
+    preferredWorkMode: z.nativeEnum(WorkMode).optional(),
+    bio: z.string().trim().max(2000).nullable().optional(),
+    linkedinUrl: optionalUrl,
+    githubUrl: optionalUrl,
+    portfolioUrl: optionalUrl,
+  })
+  .refine(
+    (data) =>
+      data.targetSalaryMin == null ||
+      data.targetSalaryMax == null ||
+      data.targetSalaryMin <= data.targetSalaryMax,
+    {
+      message: "targetSalaryMin cannot exceed targetSalaryMax",
+      path: ["targetSalaryMin"],
+    }
+  );
 
 export const createSkillSchema = z.object({
   name: z.string().trim().min(1, "Skill name is required").max(80),

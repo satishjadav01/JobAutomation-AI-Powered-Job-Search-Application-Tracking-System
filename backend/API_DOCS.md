@@ -79,3 +79,5 @@ Error:
 - `POST /api/notifications/read-all` — Marks all notifications read.
 - `GET /api/emails` — Lists `EmailMessage` records.
 - `POST /api/emails` — Records an `EmailMessage` (`{ applicationId?, sender, recipient, subject, bodyPreview, direction? }`).
+- `PATCH /api/emails/:id/read` — Marks an `EmailMessage` as read.
+- `DELETE /api/emails/:id` — Deletes an `EmailMessage` owned by user.

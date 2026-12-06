@@ -15,7 +15,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       {
         title: "Dashboard",
-        href: "/",
+        href: "/dashboard",
         icon: LayoutDashboard,
         description: "Overview of your job search workspace and readiness.",
       },

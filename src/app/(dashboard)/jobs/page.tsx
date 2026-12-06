@@ -99,7 +99,7 @@ export default function JobsPage() {
           location,
           workMode: newWorkMode,
           salaryDisplay: salaryDisplay || undefined,
-          matchScore: Number(matchScore) || 85,
+          matchScore: matchScore !== "" ? Number(matchScore) : undefined,
         }),
       });
       setTitle("");

@@ -4,6 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:all": "node scripts/dev.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
