@@ -60,7 +60,16 @@ interface BackendDashboardResponse {
   }[];
   applications: {
     id: string;
-    status: "DRAFT" | "PENDING" | "INTERVIEW" | "SUCCESSFUL" | "REJECTED";
+    status:
+      | "SAVED"
+      | "READY_TO_APPLY"
+      | "PENDING_APPROVAL"
+      | "APPLIED"
+      | "UNDER_REVIEW"
+      | "INTERVIEW"
+      | "REJECTED"
+      | "SELECTED"
+      | "FAILED";
     employerResponse?: string | null;
     appliedAt: string;
     job: { title: string; company: { name: string } };
@@ -88,11 +97,20 @@ function mapWorkMode(mode: "REMOTE" | "HYBRID" | "ONSITE"): WorkMode {
 }
 
 function mapAppStatus(
-  status: "DRAFT" | "PENDING" | "INTERVIEW" | "SUCCESSFUL" | "REJECTED"
+  status:
+    | "SAVED"
+    | "READY_TO_APPLY"
+    | "PENDING_APPROVAL"
+    | "APPLIED"
+    | "UNDER_REVIEW"
+    | "INTERVIEW"
+    | "REJECTED"
+    | "SELECTED"
+    | "FAILED"
 ): ApplicationStatus {
-  if (status === "SUCCESSFUL") return "Successful";
+  if (status === "SELECTED") return "Successful";
   if (status === "INTERVIEW") return "Interview";
-  if (status === "REJECTED") return "Rejected";
+  if (status === "REJECTED" || status === "FAILED") return "Rejected";
   return "Pending";
 }
 

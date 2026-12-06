@@ -263,7 +263,7 @@ test("AI Resume Analyzer & Job Matching workflow with MERN Stack Developer PDF &
     });
     assert.equal(patchRes.status, 200);
 
-    // Submit application with edited cover letter and answers
+    // Submit application with edited cover letter and answers (confirmed)
     const applyRes = await fetch(`${baseUrl}/applications`, {
       method: "POST",
       headers: {
@@ -273,7 +273,8 @@ test("AI Resume Analyzer & Job Matching workflow with MERN Stack Developer PDF &
       body: JSON.stringify({
         jobId,
         resumeId: pdfResumeId,
-        status: "PENDING",
+        status: "APPLIED",
+        submissionConfirmed: true,
         coverLetter: editedCoverLetter,
         screeningAnswers: editedAnswers,
       }),

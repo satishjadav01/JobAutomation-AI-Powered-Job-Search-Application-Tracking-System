@@ -329,28 +329,30 @@ export function JobDiscoveryView() {
     try {
       const primaryResume =
         resumes.find((r) => r.isPrimary) ?? resumes[0] ?? undefined;
-      await apiRequest("/applications", {
-        method: "POST",
-        body: JSON.stringify({
-          jobId: job.id,
-          resumeId: primaryResume?.id,
-          status: "PENDING",
-          employerResponse: "Applied from Job Discovery",
-        }),
-      });
+      const created = await apiRequest<{ id: string; status: string }>(
+        "/applications/prepare",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            jobId: job.id,
+            resumeId: primaryResume?.id,
+            requestedStatus: "PENDING_APPROVAL",
+            employerResponse: "Prepared from Job Discovery — awaiting approval",
+          }),
+        }
+      );
       setJobs((prev) =>
         prev.map((j) =>
           j.id === job.id
             ? {
                 ...j,
-                status: "APPLIED",
-                applications: [{ id: "created", status: "PENDING" }],
+                applications: [{ id: created.id, status: created.status }],
               }
             : j
         )
       );
       setBannerMessage(
-        `Applied to ${job.title} at ${job.company.name} and logged in Applications.`
+        `Prepared application for ${job.title} at ${job.company.name} (Pending Approval). Open Applications to review, approve, and submit.`
       );
     } catch (err) {
       setError(

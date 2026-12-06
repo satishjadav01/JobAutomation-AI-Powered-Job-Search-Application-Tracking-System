@@ -7,7 +7,7 @@ const backend = spawn(npmCmd, ["--prefix", "backend", "run", "dev"], {
   stdio: "inherit",
 });
 
-const frontend = spawn(npmCmd, ["run", "dev"], {
+const frontend = spawn(npmCmd, ["run", "dev:next"], {
   stdio: "inherit",
 });
 

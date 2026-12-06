@@ -299,20 +299,20 @@ export function ResumeAnalyzerView() {
         }),
       });
 
-      await apiRequest("/applications", {
+      await apiRequest("/applications/prepare", {
         method: "POST",
         body: JSON.stringify({
           jobId: activeMatch.job.id,
           resumeId: activeResume.id,
-          status: "PENDING",
-          employerResponse: "Submitted with tailored cover letter & Q&A",
+          requestedStatus: "READY_TO_APPLY",
+          employerResponse: "Prepared with tailored cover letter & Q&A — ready to submit",
           coverLetter: draftCoverLetter,
           screeningAnswers: draftAnswers,
         }),
       });
 
       setBanner(
-        `Application submitted for ${activeMatch.job.title} at ${activeMatch.job.company.name} using your edited answers!`
+        `Prepared application for ${activeMatch.job.title} at ${activeMatch.job.company.name} (Ready to Apply). Visit Applications to submit & confirm.`
       );
       await loadResumes();
     } catch (err) {

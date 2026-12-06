@@ -3,7 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "node scripts/dev.mjs",
+    "dev:next": "next dev",
     "dev:backend": "npm --prefix backend run dev",
     "dev:all": "node scripts/dev.mjs",
     "build": "next build",

@@ -77,12 +77,18 @@ Error:
 - `PATCH /api/jobs/:id` — Updates job fields, company, bookmark (`isSaved`), status, or `matchScore`.
 - `DELETE /api/jobs/:id` — Deletes job owned by user.
 
-### Applications CRUD (Protected)
-- `GET /api/applications?q=&status=DRAFT|PENDING|INTERVIEW|SUCCESSFUL|REJECTED&limit=50&offset=0`
-- `GET /api/applications/stats/summary` — Returns grouped counts across statuses and employer responses.
-- `GET /api/applications/:id` — Returns application with `Job`, `Company`, `Resume`, `ApplicationLog[]`, and `EmailMessage[]`.
-- `POST /api/applications` — Body: `{ jobId, resumeId?, status?, employerResponse?, notes?, appliedAt? }`. Updates job status to `APPLIED` and creates an `ApplicationLog`. Returns `201`.
-- `PATCH /api/applications/:id` — Updates application status/notes/response and logs status transitions to `ApplicationLog`.
+### Applications Automation & Tracking (Protected)
+Statuses: `SAVED`, `READY_TO_APPLY`, `PENDING_APPROVAL`, `APPLIED`, `UNDER_REVIEW`, `INTERVIEW`, `REJECTED`, `SELECTED`, `FAILED`.
+- `GET /api/applications?q=&status=&date=YYYY-MM-DD&limit=50&offset=0` — Lists applications with `statusCounts` across all 9 statuses.
+- `GET /api/applications/matching-jobs` — Returns matched jobs with `existingApplication` duplicate indicator.
+- `GET /api/applications/stats/summary` — Returns counts across all 9 statuses and employer responses.
+- `GET /api/applications/report/daily?date=YYYY-MM-DD` — Daily application report with confirmed submissions, pending approvals, failures, and activity logs.
+- `GET /api/applications/:id` — Returns full application details, cover letter, screening answers, `ApplicationLog[]`, and `EmailMessage[]`.
+- `POST /api/applications/prepare` — Detects duplicates (`409 DUPLICATE_APPLICATION`), generates customized cover letter & Q&A if omitted, and creates application in `SAVED`, `READY_TO_APPLY`, or `PENDING_APPROVAL`.
+- `POST /api/applications` — Enforces duplicate detection and refuses `APPLIED` unless `submissionConfirmed: true`.
+- `POST /api/applications/:id/approve` — Grants manual approval and moves application to `READY_TO_APPLY`.
+- `POST /api/applications/:id/submit` — Submits via `AUTHORIZED_API`, `PERMITTED_BROWSER`, or `MANUAL_CONFIRMATION`. Never marks `APPLIED` unless confirmed; halts and marks `FAILED` on CAPTCHA/MFA/restriction or unconfirmed API failures.
+- `PATCH /api/applications/:id` — Updates editable cover letter, screening answers, notes, or stage status.
 - `DELETE /api/applications/:id` — Deletes application owned by user.
 
 ### Dashboard, Notifications & Emails (Protected)

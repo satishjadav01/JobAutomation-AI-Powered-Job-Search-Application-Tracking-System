@@ -339,7 +339,7 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
         body: JSON.stringify({
           jobId: createdJobId,
           resumeId: "",
-          status: "PENDING",
+          status: "PENDING_APPROVAL",
           employerResponse: "Submitted via Greenhouse",
         }),
       },
@@ -349,7 +349,7 @@ test("JobPilot AI Backend API end-to-end suite", async (t) => {
     createdAppId = appRes.body.data!.id;
 
     const appsList = await request<{ items: { id: string }[]; total: number }>(
-      "/applications?status=PENDING",
+      "/applications?status=PENDING_APPROVAL",
       {},
       token
     );

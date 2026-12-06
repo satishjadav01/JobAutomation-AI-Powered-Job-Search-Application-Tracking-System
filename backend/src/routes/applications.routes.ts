@@ -1,19 +1,50 @@
-import { Prisma } from "@prisma/client";
+import { ApplicationStatus, Prisma } from "@prisma/client";
 import { Router } from "express";
 import { z } from "zod";
-import { NotFoundError } from "../lib/errors";
+import { BadRequestError, NotFoundError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
 import { validate } from "../middleware/validate";
 import {
   createApplicationSchema,
+  dailyReportQuerySchema,
   listApplicationsQuerySchema,
+  prepareApplicationSchema,
+  submitApplicationSchema,
   updateApplicationSchema,
 } from "../schemas/application.schema";
+import {
+  approveApplication,
+  prepareApplication,
+  submitApplication,
+} from "../services/applications/submission.service";
 
 export const applicationsRouter = Router();
 
 applicationsRouter.use(requireAuth);
+
+const ALL_STATUSES: ApplicationStatus[] = [
+  "SAVED",
+  "READY_TO_APPLY",
+  "PENDING_APPROVAL",
+  "APPLIED",
+  "UNDER_REVIEW",
+  "INTERVIEW",
+  "REJECTED",
+  "SELECTED",
+  "FAILED",
+];
+
+function getUtcDayBounds(dateStr?: string): {
+  dateLabel: string;
+  start: Date;
+  end: Date;
+} {
+  const target = dateStr ?? new Date().toISOString().slice(0, 10);
+  const start = new Date(`${target}T00:00:00.000Z`);
+  const end = new Date(`${target}T23:59:59.999Z`);
+  return { dateLabel: target, start, end };
+}
 
 applicationsRouter.get(
   "/",
@@ -21,16 +52,29 @@ applicationsRouter.get(
   async (req, res, next) => {
     try {
       const userId = req.user!.id;
-      const { q, status, limit, offset } = req.validated!.query as z.infer<
+      const { q, status, date, limit, offset } = req.validated!.query as z.infer<
         typeof listApplicationsQuerySchema
       >;
+
+      const dayFilter = date ? getUtcDayBounds(date) : null;
 
       const where: Prisma.ApplicationWhereInput = {
         userId,
         ...(status ? { status } : {}),
+        ...(dayFilter
+          ? {
+              appliedAt: {
+                gte: dayFilter.start,
+                lte: dayFilter.end,
+              },
+            }
+          : {}),
         ...(q
           ? {
               OR: [
+                { jobTitle: { contains: q, mode: "insensitive" } },
+                { companyName: { contains: q, mode: "insensitive" } },
+                { jobUrl: { contains: q, mode: "insensitive" } },
                 { employerResponse: { contains: q, mode: "insensitive" } },
                 { job: { title: { contains: q, mode: "insensitive" } } },
                 {
@@ -43,26 +87,36 @@ applicationsRouter.get(
           : {}),
       };
 
-      const [items, total] = await Promise.all([
+      const [items, total, grouped] = await Promise.all([
         prisma.application.findMany({
           where,
           include: {
             job: { include: { company: true } },
             resume: { select: { id: true, title: true, fileName: true } },
-            logs: { orderBy: { createdAt: "desc" }, take: 3 },
+            logs: { orderBy: { createdAt: "desc" }, take: 5 },
           },
-          orderBy: { appliedAt: "desc" },
+          orderBy: { updatedAt: "desc" },
           take: limit,
           skip: offset,
         }),
         prisma.application.count({ where }),
+        prisma.application.groupBy({
+          by: ["status"],
+          where: { userId },
+          _count: { _all: true },
+        }),
       ]);
+
+      const statusCounts: Record<string, number> = {};
+      for (const s of ALL_STATUSES) statusCounts[s] = 0;
+      for (const row of grouped) statusCounts[row.status] = row._count._all;
 
       res.json({
         success: true,
         data: {
           items,
           total,
+          statusCounts,
           limit,
           offset,
         },
@@ -72,6 +126,54 @@ applicationsRouter.get(
     }
   }
 );
+
+applicationsRouter.get("/matching-jobs", async (req, res, next) => {
+  try {
+    const userId = req.user!.id;
+    const [jobs, existingApps] = await Promise.all([
+      prisma.job.findMany({
+        where: { userId },
+        include: {
+          company: true,
+          jobMatches: { where: { userId }, take: 1 },
+        },
+        orderBy: { postedAt: "desc" },
+        take: 40,
+      }),
+      prisma.application.findMany({
+        where: { userId },
+        select: { id: true, jobId: true, status: true },
+      }),
+    ]);
+
+    const appByJobId = new Map<string, { id: string; status: ApplicationStatus }>();
+    for (const app of existingApps) {
+      if (!appByJobId.has(app.jobId)) {
+        appByJobId.set(app.jobId, { id: app.id, status: app.status });
+      }
+    }
+
+    const items = jobs
+      .map((job) => {
+        const existingApp = appByJobId.get(job.id);
+        return {
+          ...job,
+          matchScore: job.jobMatches[0]?.matchScore ?? 80,
+          matchedSkills: job.jobMatches[0]?.matchedSkills ?? job.skills,
+          missingSkills: job.jobMatches[0]?.missingSkills ?? [],
+          existingApplication: existingApp ?? null,
+        };
+      })
+      .sort((a, b) => b.matchScore - a.matchScore);
+
+    res.json({
+      success: true,
+      data: items,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 applicationsRouter.get("/stats/summary", async (req, res, next) => {
   try {
@@ -86,24 +188,20 @@ applicationsRouter.get("/stats/summary", async (req, res, next) => {
         where: {
           userId,
           OR: [
-            { status: { in: ["INTERVIEW", "SUCCESSFUL", "REJECTED"] } },
+            {
+              status: {
+                in: ["UNDER_REVIEW", "INTERVIEW", "SELECTED", "REJECTED"],
+              },
+            },
             { employerResponse: { not: null } },
           ],
         },
       }),
     ]);
 
-    const counts: Record<string, number> = {
-      DRAFT: 0,
-      PENDING: 0,
-      INTERVIEW: 0,
-      SUCCESSFUL: 0,
-      REJECTED: 0,
-    };
-
-    for (const row of grouped) {
-      counts[row.status] = row._count._all;
-    }
+    const counts: Record<string, number> = {};
+    for (const s of ALL_STATUSES) counts[s] = 0;
+    for (const row of grouped) counts[row.status] = row._count._all;
 
     const totalApplications = Object.values(counts).reduce((a, b) => a + b, 0);
 
@@ -111,11 +209,15 @@ applicationsRouter.get("/stats/summary", async (req, res, next) => {
       success: true,
       data: {
         totalApplications,
-        successfulApplications: counts.SUCCESSFUL,
-        pendingApplications: counts.PENDING,
+        statusCounts: counts,
+        successfulApplications: counts.SELECTED,
+        pendingApplications:
+          counts.SAVED + counts.READY_TO_APPLY + counts.PENDING_APPROVAL,
+        appliedCount: counts.APPLIED,
+        underReviewCount: counts.UNDER_REVIEW,
         interviews: counts.INTERVIEW,
         rejections: counts.REJECTED,
-        drafts: counts.DRAFT,
+        failedCount: counts.FAILED,
         employerResponses: responsesCount,
       },
     });
@@ -123,6 +225,85 @@ applicationsRouter.get("/stats/summary", async (req, res, next) => {
     next(err);
   }
 });
+
+applicationsRouter.get(
+  "/report/daily",
+  validate({ query: dailyReportQuerySchema }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { date } = req.validated!.query as z.infer<
+        typeof dailyReportQuerySchema
+      >;
+      const { dateLabel, start, end } = getUtcDayBounds(date);
+
+      const [applications, logs] = await Promise.all([
+        prisma.application.findMany({
+          where: {
+            userId,
+            OR: [
+              { createdAt: { gte: start, lte: end } },
+              { submissionConfirmedAt: { gte: start, lte: end } },
+              { updatedAt: { gte: start, lte: end } },
+            ],
+          },
+          include: {
+            job: { include: { company: true } },
+            resume: { select: { id: true, title: true, fileName: true } },
+          },
+          orderBy: { updatedAt: "desc" },
+        }),
+        prisma.applicationLog.findMany({
+          where: {
+            userId,
+            createdAt: { gte: start, lte: end },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 50,
+        }),
+      ]);
+
+      const confirmedApplied = applications.filter(
+        (a) =>
+          a.submissionConfirmed &&
+          a.submissionConfirmedAt &&
+          a.submissionConfirmedAt >= start &&
+          a.submissionConfirmedAt <= end
+      ).length;
+
+      const failed = applications.filter((a) => a.status === "FAILED").length;
+      const pendingApproval = applications.filter(
+        (a) => a.status === "PENDING_APPROVAL"
+      ).length;
+      const readyToApply = applications.filter(
+        (a) => a.status === "READY_TO_APPLY"
+      ).length;
+      const interviews = applications.filter(
+        (a) => a.status === "INTERVIEW"
+      ).length;
+
+      res.json({
+        success: true,
+        data: {
+          date: dateLabel,
+          summary: {
+            totalTouched: applications.length,
+            confirmedApplied,
+            pendingApproval,
+            readyToApply,
+            failed,
+            interviews,
+            activityLogsCount: logs.length,
+          },
+          applications,
+          logs,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 applicationsRouter.get(
   "/:id",
@@ -135,7 +316,12 @@ applicationsRouter.get(
       const application = await prisma.application.findFirst({
         where: { id, userId },
         include: {
-          job: { include: { company: true } },
+          job: {
+            include: {
+              company: true,
+              jobMatches: { where: { userId }, take: 1 },
+            },
+          },
           resume: true,
           logs: { orderBy: { createdAt: "desc" } },
           emailMessages: { orderBy: { receivedAt: "desc" } },
@@ -154,73 +340,103 @@ applicationsRouter.get(
 );
 
 applicationsRouter.post(
+  "/prepare",
+  validate({ body: prepareApplicationSchema }),
+  async (req, res, next) => {
+    try {
+      const body = req.validated!.body as z.infer<
+        typeof prepareApplicationSchema
+      >;
+      const application = await prepareApplication(req.user!.id, body);
+      res.status(201).json({ success: true, data: application });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+applicationsRouter.post(
   "/",
   validate({ body: createApplicationSchema }),
   async (req, res, next) => {
     try {
-      const userId = req.user!.id;
       const body = req.validated!.body as z.infer<
         typeof createApplicationSchema
       >;
 
-      const job = await prisma.job.findFirst({
-        where: { id: body.jobId, userId },
-        include: { company: true },
-      });
-      if (!job) {
-        throw new NotFoundError("Referenced job was not found");
+      if (body.status === "APPLIED" && !body.submissionConfirmed) {
+        throw new BadRequestError(
+          "Cannot mark an application as Applied unless submissionConfirmed is true."
+        );
       }
 
-      if (body.resumeId) {
-        const resume = await prisma.resume.findFirst({
-          where: { id: body.resumeId, userId },
-          select: { id: true },
-        });
-        if (!resume) {
-          throw new NotFoundError("Referenced resume was not found");
-        }
-      }
+      const normalizedAnswers = body.screeningAnswers?.map((qa, idx) => ({
+        id: qa.id || `qa-${idx + 1}`,
+        question: qa.question,
+        answer: qa.answer,
+      }));
 
-      const application = await prisma.$transaction(async (tx) => {
-        const created = await tx.application.create({
-          data: {
-            userId,
-            jobId: body.jobId,
-            resumeId: body.resumeId,
-            status: body.status,
-            employerResponse: body.employerResponse,
-            coverLetter: body.coverLetter,
-            screeningAnswers:
-              body.screeningAnswers as unknown as Prisma.InputJsonValue,
-            notes: body.notes,
-            appliedAt: body.appliedAt ?? new Date(),
-          },
-          include: {
-            job: { include: { company: true } },
-            resume: { select: { id: true, title: true, fileName: true } },
-          },
-        });
+      const requestedStatus =
+        body.status === "SAVED" ||
+        body.status === "READY_TO_APPLY" ||
+        body.status === "PENDING_APPROVAL"
+          ? body.status
+          : "PENDING_APPROVAL";
 
-        await tx.job.update({
-          where: { id: job.id },
-          data: { status: "APPLIED" },
-        });
-
-        await tx.applicationLog.create({
-          data: {
-            userId,
-            applicationId: created.id,
-            category: "APPLICATION",
-            title: `Submitted application to ${job.company.name}`,
-            description: `${job.title} recorded with status ${body.status}.`,
-            status: "COMPLETED",
-          },
-        });
-
-        return created;
+      const prepared = await prepareApplication(req.user!.id, {
+        jobId: body.jobId,
+        resumeId: body.resumeId,
+        requestedStatus,
+        coverLetter: body.coverLetter,
+        screeningAnswers: normalizedAnswers,
+        employerResponse: body.employerResponse,
+        notes: body.notes,
       });
 
-      res.status(201).json({ success: true, data: application });
+      if (body.submissionConfirmed && body.status === "APPLIED") {
+        const confirmed = await submitApplication(req.user!.id, prepared.id, {
+          channel: "MANUAL_CONFIRMATION",
+          confirmManualApproval: true,
+          confirmed: true,
+          confirmationNote: body.employerResponse,
+        });
+        res.status(201).json({ success: true, data: confirmed.application });
+        return;
+      }
+
+      res.status(201).json({ success: true, data: prepared });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+applicationsRouter.post(
+  "/:id/approve",
+  validate({ params: z.object({ id: z.string().min(1) }) }),
+  async (req, res, next) => {
+    try {
+      const { id } = req.validated!.params as { id: string };
+      const updated = await approveApplication(req.user!.id, id);
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+applicationsRouter.post(
+  "/:id/submit",
+  validate({
+    params: z.object({ id: z.string().min(1) }),
+    body: submitApplicationSchema,
+  }),
+  async (req, res, next) => {
+    try {
+      const { id } = req.validated!.params as { id: string };
+      const body = req.validated!.body as z.infer<typeof submitApplicationSchema>;
+      const result = await submitApplication(req.user!.id, id, body);
+      res.json({ success: true, data: result });
     } catch (err) {
       next(err);
     }
@@ -249,6 +465,12 @@ applicationsRouter.patch(
         throw new NotFoundError("Application not found");
       }
 
+      if (body.status === "APPLIED" && !existing.submissionConfirmed) {
+        throw new BadRequestError(
+          "Use POST /api/applications/:id/submit to confirm submission before setting status to APPLIED."
+        );
+      }
+
       if (body.resumeId) {
         const resume = await prisma.resume.findFirst({
           where: { id: body.resumeId, userId },
@@ -259,13 +481,36 @@ applicationsRouter.patch(
         }
       }
 
+      const companyName = existing.companyName ?? existing.job.company.name;
+      const jobTitle = existing.jobTitle ?? existing.job.title;
+
       const updated = await prisma.$transaction(async (tx) => {
         const saved = await tx.application.update({
           where: { id },
-          data: body,
+          data: {
+            ...(body.resumeId !== undefined ? { resumeId: body.resumeId } : {}),
+            ...(body.status !== undefined ? { status: body.status } : {}),
+            ...(body.employerResponse !== undefined
+              ? { employerResponse: body.employerResponse }
+              : {}),
+            ...(body.coverLetter !== undefined
+              ? { coverLetter: body.coverLetter }
+              : {}),
+            ...(body.screeningAnswers !== undefined
+              ? {
+                  screeningAnswers:
+                    body.screeningAnswers as unknown as Prisma.InputJsonValue,
+                }
+              : {}),
+            ...(body.notes !== undefined ? { notes: body.notes } : {}),
+            ...(body.status === "READY_TO_APPLY"
+              ? { approvedByUser: true, approvedAt: new Date() }
+              : {}),
+          },
           include: {
             job: { include: { company: true } },
             resume: { select: { id: true, title: true, fileName: true } },
+            logs: { orderBy: { createdAt: "desc" } },
           },
         });
 
@@ -275,14 +520,19 @@ applicationsRouter.patch(
               userId,
               applicationId: id,
               category:
-                body.status === "INTERVIEW" || body.status === "SUCCESSFUL"
+                body.status === "INTERVIEW" ||
+                body.status === "SELECTED" ||
+                body.status === "UNDER_REVIEW"
                   ? "RESPONSE"
                   : "APPLICATION",
-              title: `${existing.job.company.name} status updated to ${body.status}`,
+              title: `${companyName} status updated to ${body.status}`,
               description:
                 body.employerResponse ??
-                `Application for ${existing.job.title} moved from ${existing.status} to ${body.status}.`,
-              status: body.status === "INTERVIEW" ? "ATTENTION" : "COMPLETED",
+                `Application for ${jobTitle} moved from ${existing.status} to ${body.status}.`,
+              status:
+                body.status === "INTERVIEW" || body.status === "FAILED"
+                  ? "ATTENTION"
+                  : "COMPLETED",
             },
           });
         }

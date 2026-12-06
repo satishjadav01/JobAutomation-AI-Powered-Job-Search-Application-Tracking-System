@@ -69,21 +69,27 @@ dashboardRouter.get(
       const totalJobsFound = jobs.length;
       const totalApplications = applications.length;
       const successfulApplications = applications.filter(
-        (a) => a.status === "SUCCESSFUL"
+        (a) => a.status === "SELECTED"
       ).length;
       const pendingApplications = applications.filter(
-        (a) => a.status === "PENDING"
+        (a) =>
+          a.status === "SAVED" ||
+          a.status === "READY_TO_APPLY" ||
+          a.status === "PENDING_APPROVAL" ||
+          a.status === "APPLIED" ||
+          a.status === "UNDER_REVIEW"
       ).length;
       const interviews = applications.filter(
         (a) => a.status === "INTERVIEW"
       ).length;
       const rejections = applications.filter(
-        (a) => a.status === "REJECTED"
+        (a) => a.status === "REJECTED" || a.status === "FAILED"
       ).length;
       const employerResponses = applications.filter(
         (a) =>
+          a.status === "UNDER_REVIEW" ||
           a.status === "INTERVIEW" ||
-          a.status === "SUCCESSFUL" ||
+          a.status === "SELECTED" ||
           a.status === "REJECTED" ||
           Boolean(a.employerResponse)
       ).length;
@@ -108,8 +114,9 @@ dashboardRouter.get(
         };
         current.applications += 1;
         if (
+          app.status === "UNDER_REVIEW" ||
           app.status === "INTERVIEW" ||
-          app.status === "SUCCESSFUL" ||
+          app.status === "SELECTED" ||
           app.status === "REJECTED" ||
           Boolean(app.employerResponse)
         ) {

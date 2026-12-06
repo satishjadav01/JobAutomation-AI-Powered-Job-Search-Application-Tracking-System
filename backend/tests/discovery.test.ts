@@ -225,20 +225,34 @@ test("Job Search & Job Discovery complete workflow", async (t) => {
     assert.equal(saved.status, 200);
     assert.equal(saved.body.data?.isSaved, true);
 
-    // Apply Now
+    // Apply Now -> prepares in PENDING_APPROVAL until confirmed
     const applied = await request<{ id: string; status: string }>(
-      "/applications",
+      "/applications/prepare",
       {
         method: "POST",
         body: JSON.stringify({
           jobId: suratJobId,
-          status: "PENDING",
-          employerResponse: "Applied from Job Discovery",
+          requestedStatus: "PENDING_APPROVAL",
         }),
       }
     );
     assert.equal(applied.status, 201);
-    assert.equal(applied.body.data?.status, "PENDING");
+    assert.equal(applied.body.data?.status, "PENDING_APPROVAL");
+
+    const confirmRes = await request<{
+      submitted: boolean;
+      application: { status: string };
+    }>(`/applications/${applied.body.data!.id}/submit`, {
+      method: "POST",
+      body: JSON.stringify({
+        channel: "MANUAL_CONFIRMATION",
+        confirmManualApproval: true,
+        confirmed: true,
+      }),
+    });
+    assert.equal(confirmRes.status, 200);
+    assert.equal(confirmRes.body.data?.submitted, true);
+    assert.equal(confirmRes.body.data?.application.status, "APPLIED");
 
     const updatedJob = await request<{ status: string }>(`/jobs/${suratJobId}`);
     assert.equal(updatedJob.status, 200);
