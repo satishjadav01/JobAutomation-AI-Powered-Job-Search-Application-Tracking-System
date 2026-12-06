@@ -1,2 +1,5 @@
 backend/
 backend/**
+backend/node_modules/
+backend/dist/
+backend/uploads/
