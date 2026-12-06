@@ -302,17 +302,24 @@ resumesRouter.post(
       const safeFileName = path
         .basename(file.originalname)
         .replace(/[^a-zA-Z0-9._-]/g, "_");
-      const userUploadDir = path.resolve(
-        __dirname,
-        "../../uploads/resumes",
-        userId
-      );
-      await fs.mkdir(userUploadDir, { recursive: true });
-      const storedPath = path.join(
-        userUploadDir,
-        `${Date.now()}-${safeFileName}`
-      );
-      await fs.writeFile(storedPath, file.buffer);
+      let storedPath: string | null = null;
+      try {
+        const userUploadDir = path.resolve(
+          __dirname,
+          "../../uploads/resumes",
+          userId
+        );
+        await fs.mkdir(userUploadDir, { recursive: true });
+        const targetPath = path.join(
+          userUploadDir,
+          `${Date.now()}-${safeFileName}`
+        );
+        await fs.writeFile(targetPath, file.buffer);
+        storedPath = targetPath;
+      } catch {
+        // Ephemeral/read-only container disks fall back seamlessly to Neon/PostgreSQL fileBytes
+        storedPath = null;
+      }
 
       const createdResume = await prisma.$transaction(async (tx) => {
         if (isPrimary) {

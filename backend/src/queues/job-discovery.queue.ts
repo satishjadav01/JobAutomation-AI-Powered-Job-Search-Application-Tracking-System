@@ -1,5 +1,5 @@
 import { Queue, Worker, type Job as BullJob } from "bullmq";
-import IORedis from "ioredis";
+import IORedis, { type RedisOptions } from "ioredis";
 import { env } from "../config/env";
 import { prisma } from "../lib/prisma";
 import {
@@ -18,10 +18,13 @@ export interface SchedulerStatus {
   status: "connected" | "unavailable";
   workerStatus: "running" | "idle" | "unavailable";
   queueName: string;
+  gmailQueueName: string;
   cron: string;
+  gmailSyncCron: string;
   timezone: string;
   frequencyLabel: string;
   activeSchedulersCount: number;
+  activeGmailSchedulersCount: number;
   failedJobsCount: number;
   nextRunAt: Date | null;
   reason?: string;
@@ -60,15 +63,32 @@ export interface SchedulerQueueAdapter {
 }
 
 const QUEUE_NAME = "job-discovery";
+const GMAIL_QUEUE_NAME = "gmail-sync";
 const DEFAULT_CRON = env.DISCOVERY_CRON || "0 * * * *";
+const DEFAULT_GMAIL_CRON = env.GMAIL_SYNC_CRON || "*/5 * * * *";
 const DEFAULT_TIMEZONE = normalizeTimezone(env.APP_TIMEZONE, "Asia/Kolkata");
 
 let redisClient: IORedis | null = null;
 let discoveryQueue: Queue<DiscoveryJobPayload> | null = null;
 let discoveryWorker: Worker<DiscoveryJobPayload> | null = null;
+let gmailSyncQueue: Queue<DiscoveryJobPayload> | null = null;
+let gmailSyncWorker: Worker<DiscoveryJobPayload> | null = null;
 
 export function buildSchedulerId(userId: string): string {
   return `user-discovery-${userId}`;
+}
+
+export function buildGmailSchedulerId(userId: string): string {
+  return `user-gmail-sync-${userId}`;
+}
+
+function buildRedisOptions(redisUrl: string): RedisOptions {
+  const isTls = redisUrl.trim().toLowerCase().startsWith("rediss://");
+  return {
+    maxRetriesPerRequest: null,
+    enableReadyCheck: !isTls,
+    ...(isTls ? { tls: {} } : {}),
+  };
 }
 
 export async function executeHourlyAutomationCycle(
@@ -121,18 +141,29 @@ export async function executeHourlyAutomationCycle(
 
 /**
  * Idempotently reconciles BullMQ Job Schedulers so server or Redis restarts
- * never accumulate duplicate recurring jobs or retain stale 6-hour schedules.
+ * never accumulate duplicate recurring jobs or retain stale schedules.
  */
 export async function reconcileBullMqSchedulers(
   queue: SchedulerQueueAdapter,
-  targets: JobSchedulerTarget[]
+  targets: JobSchedulerTarget[],
+  options?: {
+    idBuilder?: (userId: string) => string;
+    jobName?: string;
+    defaultCron?: string;
+    backoffDelayMs?: number;
+  }
 ): Promise<{ upserted: number; removed: number; activeCount: number }> {
+  const idBuilder = options?.idBuilder ?? buildSchedulerId;
+  const jobName = options?.jobName ?? "hourly-job-discovery";
+  const fallbackCron = options?.defaultCron ?? DEFAULT_CRON;
+  const backoffDelayMs = options?.backoffDelayMs ?? 60_000;
+
   const existing = await queue.getJobSchedulers();
   const desiredById = new Map<string, JobSchedulerTarget>();
   for (const target of targets) {
-    desiredById.set(buildSchedulerId(target.userId), {
+    desiredById.set(idBuilder(target.userId), {
       userId: target.userId,
-      cronPattern: target.cronPattern.trim() || DEFAULT_CRON,
+      cronPattern: target.cronPattern.trim() || fallbackCron,
       timezone: normalizeTimezone(target.timezone, DEFAULT_TIMEZONE),
     });
   }
@@ -141,8 +172,7 @@ export async function reconcileBullMqSchedulers(
   for (const item of existing) {
     const id = item.id ?? "";
     if (!id) continue;
-    const desired = desiredById.get(id);
-    if (!desired) {
+    if (!desiredById.has(id)) {
       await queue.removeJobScheduler(id);
       removed += 1;
     }
@@ -154,11 +184,11 @@ export async function reconcileBullMqSchedulers(
       schedulerId,
       { pattern: target.cronPattern, tz: target.timezone },
       {
-        name: "hourly-job-discovery",
+        name: jobName,
         data: { userId: target.userId, triggerType: "SCHEDULED" },
         opts: {
           attempts: 3,
-          backoff: { type: "exponential", delay: 60_000 },
+          backoff: { type: "exponential", delay: backoffDelayMs },
           removeOnComplete: 50,
           removeOnFail: 100,
         },
@@ -172,12 +202,14 @@ export async function reconcileBullMqSchedulers(
 }
 
 async function canReachRedis(url: string): Promise<boolean> {
+  const isTls = url.trim().toLowerCase().startsWith("rediss://");
   const probe = new IORedis(url, {
     lazyConnect: true,
     maxRetriesPerRequest: 0,
     enableOfflineQueue: false,
-    connectTimeout: 1500,
+    connectTimeout: 2000,
     retryStrategy: () => null,
+    ...(isTls ? { tls: {} } : {}),
   });
 
   probe.on("error", () => {
@@ -221,6 +253,47 @@ export async function syncAllEnabledUserSchedules(): Promise<{
   );
 }
 
+export async function syncAllEnabledGmailSchedules(): Promise<{
+  upserted: number;
+  removed: number;
+  activeCount: number;
+}> {
+  if (!gmailSyncQueue) {
+    return { upserted: 0, removed: 0, activeCount: 0 };
+  }
+
+  const connections = await prisma.gmailConnection.findMany({
+    select: {
+      userId: true,
+      user: {
+        select: {
+          automationSettings: { select: { timezone: true } },
+        },
+      },
+    },
+  });
+
+  const targets: JobSchedulerTarget[] = connections.map((row) => ({
+    userId: row.userId,
+    cronPattern: DEFAULT_GMAIL_CRON,
+    timezone: normalizeTimezone(
+      row.user?.automationSettings?.timezone,
+      DEFAULT_TIMEZONE
+    ),
+  }));
+
+  return reconcileBullMqSchedulers(
+    gmailSyncQueue as unknown as SchedulerQueueAdapter,
+    targets,
+    {
+      idBuilder: buildGmailSchedulerId,
+      jobName: "periodic-gmail-sync",
+      defaultCron: DEFAULT_GMAIL_CRON,
+      backoffDelayMs: 30_000,
+    }
+  );
+}
+
 export async function initializeDiscoveryScheduler(options?: {
   startWorker?: boolean;
 }): Promise<SchedulerStatus> {
@@ -233,25 +306,31 @@ export async function initializeDiscoveryScheduler(options?: {
       status: "unavailable",
       workerStatus: "unavailable",
       queueName: QUEUE_NAME,
+      gmailQueueName: GMAIL_QUEUE_NAME,
       cron: DEFAULT_CRON,
+      gmailSyncCron: DEFAULT_GMAIL_CRON,
       timezone: DEFAULT_TIMEZONE,
       frequencyLabel: formatCronFrequencyLabel(DEFAULT_CRON),
       activeSchedulersCount: 0,
+      activeGmailSchedulersCount: 0,
       failedJobsCount: 0,
       nextRunAt: getNextCronDate(DEFAULT_CRON, DEFAULT_TIMEZONE),
       reason:
-        "REDIS_URL is not configured in backend/.env. Configure Redis to activate BullMQ hourly job discovery.",
+        "REDIS_URL is not configured in backend/.env. Configure Redis (or Upstash rediss:// URL) to activate BullMQ workers.",
     };
   }
 
   if (
     discoveryQueue &&
+    gmailSyncQueue &&
     redisClient?.status === "ready" &&
-    (!startWorker || discoveryWorker)
+    (!startWorker || (discoveryWorker && gmailSyncWorker))
   ) {
-    const [schedulers, counts] = await Promise.all([
+    const [schedulers, gmailSchedulers, counts, gmailCounts] = await Promise.all([
       discoveryQueue.getJobSchedulers(),
-      discoveryQueue.getJobCounts("failed", "active", "waiting"),
+      gmailSyncQueue.getJobSchedulers(),
+      discoveryQueue.getJobCounts("failed"),
+      gmailSyncQueue.getJobCounts("failed"),
     ]);
     const nextMillis = schedulers
       .map((s) => s.next)
@@ -263,11 +342,14 @@ export async function initializeDiscoveryScheduler(options?: {
       status: "connected",
       workerStatus: discoveryWorker ? "running" : "idle",
       queueName: QUEUE_NAME,
+      gmailQueueName: GMAIL_QUEUE_NAME,
       cron: DEFAULT_CRON,
+      gmailSyncCron: DEFAULT_GMAIL_CRON,
       timezone: DEFAULT_TIMEZONE,
       frequencyLabel: formatCronFrequencyLabel(DEFAULT_CRON),
       activeSchedulersCount: schedulers.length,
-      failedJobsCount: counts.failed ?? 0,
+      activeGmailSchedulersCount: gmailSchedulers.length,
+      failedJobsCount: (counts.failed ?? 0) + (gmailCounts.failed ?? 0),
       nextRunAt: nextMillis
         ? new Date(nextMillis)
         : getNextCronDate(DEFAULT_CRON, DEFAULT_TIMEZONE),
@@ -281,27 +363,35 @@ export async function initializeDiscoveryScheduler(options?: {
       status: "unavailable",
       workerStatus: "unavailable",
       queueName: QUEUE_NAME,
+      gmailQueueName: GMAIL_QUEUE_NAME,
       cron: DEFAULT_CRON,
+      gmailSyncCron: DEFAULT_GMAIL_CRON,
       timezone: DEFAULT_TIMEZONE,
       frequencyLabel: formatCronFrequencyLabel(DEFAULT_CRON),
       activeSchedulersCount: 0,
+      activeGmailSchedulersCount: 0,
       failedJobsCount: 0,
       nextRunAt: getNextCronDate(DEFAULT_CRON, DEFAULT_TIMEZONE),
-      reason: `Redis server is unreachable at ${redisUrl}. Start Redis to enable BullMQ hourly job discovery.`,
+      reason:
+        "Redis server is unreachable. Start local Redis or configure your Upstash REDIS_URL.",
     };
   }
 
   if (!redisClient) {
-    redisClient = new IORedis(redisUrl, {
-      maxRetriesPerRequest: null,
-    });
-    redisClient.on("error", () => {
-      // Handled gracefully via status checks
+    redisClient = new IORedis(redisUrl, buildRedisOptions(redisUrl));
+    redisClient.on("error", (err) => {
+      console.error("[Redis] connection error:", err.message);
     });
   }
 
   if (!discoveryQueue) {
     discoveryQueue = new Queue<DiscoveryJobPayload>(QUEUE_NAME, {
+      connection: redisClient,
+    });
+  }
+
+  if (!gmailSyncQueue) {
+    gmailSyncQueue = new Queue<DiscoveryJobPayload>(GMAIL_QUEUE_NAME, {
       connection: redisClient,
     });
   }
@@ -323,6 +413,7 @@ export async function initializeDiscoveryScheduler(options?: {
 
     discoveryWorker.on("failed", (job, err) => {
       const userId = job?.data?.userId;
+      console.error(`[Worker:${QUEUE_NAME}] job ${job?.id} failed:`, err.message);
       if (!userId) return;
       void prisma.applicationLog
         .create({
@@ -339,10 +430,48 @@ export async function initializeDiscoveryScheduler(options?: {
     });
   }
 
-  const synced = await syncAllEnabledUserSchedules();
-  const [schedulers, counts] = await Promise.all([
+  if (startWorker && !gmailSyncWorker) {
+    gmailSyncWorker = new Worker<DiscoveryJobPayload>(
+      GMAIL_QUEUE_NAME,
+      async (job: BullJob<DiscoveryJobPayload>) => {
+        await syncGmailMessages(job.data.userId, 50, "ALL_MAIL");
+      },
+      {
+        connection: redisClient.duplicate(),
+        concurrency: 2,
+      }
+    );
+
+    gmailSyncWorker.on("failed", (job, err) => {
+      const userId = job?.data?.userId;
+      console.error(
+        `[Worker:${GMAIL_QUEUE_NAME}] job ${job?.id} failed:`,
+        err.message
+      );
+      if (!userId) return;
+      void prisma.applicationLog
+        .create({
+          data: {
+            userId,
+            category: "SYSTEM",
+            title: "Periodic Gmail sync task failed",
+            description:
+              err instanceof Error ? err.message.slice(0, 400) : String(err),
+            status: "ATTENTION",
+          },
+        })
+        .catch(() => undefined);
+    });
+  }
+
+  const [syncedDiscovery, syncedGmail] = await Promise.all([
+    syncAllEnabledUserSchedules(),
+    syncAllEnabledGmailSchedules(),
+  ]);
+  const [schedulers, counts, gmailCounts] = await Promise.all([
     discoveryQueue.getJobSchedulers(),
     discoveryQueue.getJobCounts("failed"),
+    gmailSyncQueue.getJobCounts("failed"),
   ]);
   const nextMillis = schedulers
     .map((s) => s.next)
@@ -354,11 +483,14 @@ export async function initializeDiscoveryScheduler(options?: {
     status: "connected",
     workerStatus: discoveryWorker ? "running" : "idle",
     queueName: QUEUE_NAME,
+    gmailQueueName: GMAIL_QUEUE_NAME,
     cron: DEFAULT_CRON,
+    gmailSyncCron: DEFAULT_GMAIL_CRON,
     timezone: DEFAULT_TIMEZONE,
     frequencyLabel: formatCronFrequencyLabel(DEFAULT_CRON),
-    activeSchedulersCount: synced.activeCount,
-    failedJobsCount: counts.failed ?? 0,
+    activeSchedulersCount: syncedDiscovery.activeCount,
+    activeGmailSchedulersCount: syncedGmail.activeCount,
+    failedJobsCount: (counts.failed ?? 0) + (gmailCounts.failed ?? 0),
     nextRunAt: nextMillis
       ? new Date(nextMillis)
       : getNextCronDate(DEFAULT_CRON, DEFAULT_TIMEZONE),
@@ -369,7 +501,7 @@ export async function getSchedulerStatus(
   userTimezone?: string
 ): Promise<SchedulerStatus> {
   const status = await initializeDiscoveryScheduler({
-    startWorker: process.env.SEPARATE_WORKER !== "true",
+    startWorker: env.SEPARATE_WORKER !== "true",
   });
   const tz = normalizeTimezone(userTimezone, status.timezone);
   return {
@@ -397,7 +529,7 @@ export async function scheduleUserDiscovery(
   );
 
   const status = await initializeDiscoveryScheduler({
-    startWorker: process.env.SEPARATE_WORKER !== "true",
+    startWorker: env.SEPARATE_WORKER !== "true",
   });
   if (!status.available || !discoveryQueue) {
     return {
@@ -461,13 +593,52 @@ export async function scheduleUserDiscovery(
   };
 }
 
+export async function scheduleUserGmailSync(
+  userId: string,
+  enabled: boolean
+): Promise<void> {
+  const status = await initializeDiscoveryScheduler({
+    startWorker: env.SEPARATE_WORKER !== "true",
+  });
+  if (!status.available || !gmailSyncQueue) return;
+
+  const schedulerId = buildGmailSchedulerId(userId);
+  if (enabled) {
+    const userSetting = await prisma.automationSetting.findUnique({
+      where: { userId },
+      select: { timezone: true },
+    });
+    const tz = normalizeTimezone(userSetting?.timezone, DEFAULT_TIMEZONE);
+    await gmailSyncQueue.upsertJobScheduler(
+      schedulerId,
+      { pattern: DEFAULT_GMAIL_CRON, tz },
+      {
+        name: "periodic-gmail-sync",
+        data: { userId, triggerType: "SCHEDULED" },
+        opts: {
+          attempts: 3,
+          backoff: { type: "exponential", delay: 30_000 },
+          removeOnComplete: 50,
+          removeOnFail: 100,
+        },
+      }
+    );
+  } else {
+    await gmailSyncQueue.removeJobScheduler(schedulerId);
+  }
+}
+
 export async function closeDiscoveryQueue(): Promise<void> {
   await Promise.allSettled([
     discoveryWorker?.close(),
+    gmailSyncWorker?.close(),
     discoveryQueue?.close(),
+    gmailSyncQueue?.close(),
     redisClient?.quit(),
   ]);
   discoveryWorker = null;
+  gmailSyncWorker = null;
   discoveryQueue = null;
+  gmailSyncQueue = null;
   redisClient = null;
 }

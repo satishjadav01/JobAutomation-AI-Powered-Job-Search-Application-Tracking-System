@@ -7,13 +7,13 @@ import {
 
 async function startWorker() {
   console.log(
-    `Starting JobPilot AI standalone hourly discovery worker (cron: "${env.DISCOVERY_CRON}", timezone: "${env.APP_TIMEZONE}")...`
+    `Starting JobPilot AI standalone worker (discovery="${env.DISCOVERY_CRON}", gmailSync="${env.GMAIL_SYNC_CRON}", timezone="${env.APP_TIMEZONE}")...`
   );
 
   const status = await initializeDiscoveryScheduler({ startWorker: true });
   if (status.available) {
     console.log(
-      `Worker running on queue "${status.queueName}" (${status.activeSchedulersCount} active hourly scheduler(s), next run: ${status.nextRunAt?.toISOString() ?? "n/a"}).`
+      `Workers running on queues [${status.queueName}, ${status.gmailQueueName}] (${status.activeSchedulersCount} hourly discovery, ${status.activeGmailSchedulersCount} 5-min Gmail sync, next discovery: ${status.nextRunAt?.toISOString() ?? "n/a"}).`
     );
   } else {
     console.warn(`Worker unable to connect to Redis: ${status.reason}`);
@@ -28,6 +28,15 @@ async function startWorker() {
     await prisma.$disconnect();
     process.exit(0);
   };
+
+  process.on("unhandledRejection", (reason) => {
+    console.error("[Worker] Unhandled Promise Rejection:", reason);
+  });
+
+  process.on("uncaughtException", (err) => {
+    console.error("[Worker] Uncaught Exception:", err);
+    void shutdown("uncaughtException");
+  });
 
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));

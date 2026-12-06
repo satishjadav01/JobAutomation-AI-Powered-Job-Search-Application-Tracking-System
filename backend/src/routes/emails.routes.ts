@@ -6,6 +6,7 @@ import { NotFoundError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
 import { validate } from "../middleware/validate";
+import { scheduleUserGmailSync } from "../queues/job-discovery.queue";
 import {
   buildGmailAuthUrl,
   connectGmailWithAppPassword,
@@ -90,7 +91,8 @@ emailsRouter.get("/oauth/callback", async (req, res) => {
   }
 
   try {
-    await handleGmailOAuthCallback({ code, state });
+    const result = await handleGmailOAuthCallback({ code, state });
+    void scheduleUserGmailSync(result.userId, true).catch(() => undefined);
     res.redirect(`${env.FRONTEND_URL}/emails?gmail=connected`);
   } catch (err) {
     const msg =
@@ -151,6 +153,8 @@ emailsRouter.post(
         appPassword,
       });
 
+      void scheduleUserGmailSync(userId, true).catch(() => undefined);
+
       const [gmail, stats] = await Promise.all([
         getGmailOAuthStatus(userId),
         getEmailDashboardStats(userId),
@@ -171,6 +175,7 @@ emailsRouter.delete("/oauth/disconnect", async (req, res, next) => {
     await prisma.gmailConnection.deleteMany({
       where: { userId: req.user!.id },
     });
+    void scheduleUserGmailSync(req.user!.id, false).catch(() => undefined);
     res.json({
       success: true,
       data: { disconnected: true },
@@ -185,6 +190,7 @@ emailsRouter.delete("/disconnect", async (req, res, next) => {
     await prisma.gmailConnection.deleteMany({
       where: { userId: req.user!.id },
     });
+    void scheduleUserGmailSync(req.user!.id, false).catch(() => undefined);
     res.json({
       success: true,
       data: { disconnected: true },

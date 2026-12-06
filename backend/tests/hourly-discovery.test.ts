@@ -14,6 +14,7 @@ import {
   getNextCronDate,
 } from "../src/lib/timezone";
 import {
+  buildGmailSchedulerId,
   buildSchedulerId,
   executeHourlyAutomationCycle,
   reconcileBullMqSchedulers,
@@ -167,6 +168,61 @@ test("Hourly cron 0 * * * *, idempotent BullMQ scheduling, auto-queueing, recrui
     const afterRedisRestart = await reconcileBullMqSchedulers(mockQueue, target);
     assert.equal(afterRedisRestart.upserted, 1);
     assert.equal(afterRedisRestart.activeCount, 1);
+
+    // 5-minute Gmail sync scheduler reconciliation & health telemetry
+    assert.equal(env.GMAIL_SYNC_CRON, "*/5 * * * *");
+    const gmailStore = new Map<
+      string,
+      { id: string; pattern: string; tz: string; next: number }
+    >();
+    const gmailMockQueue: SchedulerQueueAdapter = {
+      async getJobSchedulers() {
+        return Array.from(gmailStore.values());
+      },
+      async upsertJobScheduler(schedulerId, repeatOpts) {
+        gmailStore.set(schedulerId, {
+          id: schedulerId,
+          pattern: repeatOpts.pattern,
+          tz: repeatOpts.tz,
+          next: getNextCronDate(repeatOpts.pattern, repeatOpts.tz).getTime(),
+        });
+      },
+      async removeJobScheduler(schedulerId) {
+        gmailStore.delete(schedulerId);
+      },
+    };
+    const gmailTargets = [
+      { userId: "user-123", cronPattern: "*/5 * * * *", timezone: "Asia/Kolkata" },
+    ];
+    const g1 = await reconcileBullMqSchedulers(gmailMockQueue, gmailTargets, {
+      idBuilder: buildGmailSchedulerId,
+      jobName: "periodic-gmail-sync",
+      defaultCron: env.GMAIL_SYNC_CRON,
+    });
+    const g2 = await reconcileBullMqSchedulers(gmailMockQueue, gmailTargets, {
+      idBuilder: buildGmailSchedulerId,
+      jobName: "periodic-gmail-sync",
+      defaultCron: env.GMAIL_SYNC_CRON,
+    });
+    assert.equal(g1.activeCount, 1);
+    assert.equal(g2.activeCount, 1);
+    assert.equal(
+      gmailStore.get(buildGmailSchedulerId("user-123"))?.pattern,
+      "*/5 * * * *"
+    );
+
+    const healthRes = await request<{
+      status: string;
+      database: string;
+      discoveryCron: string;
+      gmailSyncCron: string;
+      timezone: string;
+    }>("/health");
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.body.data?.database, "connected");
+    assert.equal(healthRes.body.data?.discoveryCron, "0 * * * *");
+    assert.equal(healthRes.body.data?.gmailSyncCron, "*/5 * * * *");
+    assert.equal(healthRes.body.data?.timezone, "Asia/Kolkata");
   });
 
   await t.test("Hourly discovery queues matches, skips duplicates, sends recruiter email with resume, and updates dashboard", async () => {
