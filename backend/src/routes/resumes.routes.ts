@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { Prisma } from "@prisma/client";
 import { Router } from "express";
 import multer from "multer";
@@ -249,6 +251,21 @@ resumesRouter.post(
       const isPrimary =
         req.body?.isPrimary === "true" || req.body?.isPrimary === true;
 
+      const safeFileName = path
+        .basename(file.originalname)
+        .replace(/[^a-zA-Z0-9._-]/g, "_");
+      const userUploadDir = path.resolve(
+        __dirname,
+        "../../uploads/resumes",
+        userId
+      );
+      await fs.mkdir(userUploadDir, { recursive: true });
+      const storedPath = path.join(
+        userUploadDir,
+        `${Date.now()}-${safeFileName}`
+      );
+      await fs.writeFile(storedPath, file.buffer);
+
       const createdResume = await prisma.$transaction(async (tx) => {
         if (isPrimary) {
           await tx.resume.updateMany({
@@ -264,6 +281,7 @@ resumesRouter.post(
             fileName: file.originalname,
             fileType,
             fileSizeBytes: file.size,
+            storagePath: storedPath,
             summary: analysis.summary,
             extractedText,
             extractedSkills: analysis.extractedSkills,

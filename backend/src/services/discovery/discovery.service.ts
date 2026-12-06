@@ -1,7 +1,21 @@
-import { Prisma } from "@prisma/client";
+import fs from "node:fs/promises";
+import { ApplicationStatus, Prisma } from "@prisma/client";
+import { env } from "../../config/env";
 import { prisma } from "../../lib/prisma";
 import {
+  getStartOfDayInTimezone,
+  normalizeTimezone,
+} from "../../lib/timezone";
+import {
+  generateCoverLetterAndAnswers,
+  generateRecruiterOutreachEmail,
+} from "../ai/ai-provider";
+import { findDuplicateApplication } from "../applications/submission.service";
+import { sendAuthorizedRecruiterEmail } from "../gmail/gmail.service";
+import type { EmailAttachmentPayload } from "../gmail/imap-smtp";
+import {
   DEFAULT_USER_PREFERENCES,
+  extractPublicRecruiterEmail,
   isPostedWithinLast24Hours,
   scoreDiscoveredJob,
   type UserDiscoveryPreferences,
@@ -15,6 +29,7 @@ import {
 
 export interface DiscoveryOptions {
   triggerType?: "MANUAL" | "SCHEDULED";
+  autoQueue?: boolean;
   customBoards?: { provider: "lever" | "greenhouse"; token: string; name: string }[];
   sourceResultsOverride?: SourceFetchResult[];
 }
@@ -26,6 +41,10 @@ export interface DiscoverySummary {
   newJobsInserted: number;
   duplicatesSkipped: number;
   last24HoursCount: number;
+  queuedApplications: number;
+  autoSubmittedCount: number;
+  recruiterEmailsSent: number;
+  failedCount: number;
   sourceStatuses: SourceStatus[];
   createdAt: Date;
 }
@@ -35,12 +54,24 @@ function buildDedupeSignature(title: string, companyName: string): string {
 }
 
 async function getUserPreferences(
-  userId: string
+  userId: string,
+  primaryResume?: {
+    extractedSkills: string[];
+    experienceYears: number | null;
+  } | null
 ): Promise<UserDiscoveryPreferences> {
   const [profile, skills] = await Promise.all([
     prisma.userProfile.findUnique({ where: { userId } }),
     prisma.skill.findMany({ where: { userId } }),
   ]);
+
+  const mergedSkills = Array.from(
+    new Set([
+      ...(primaryResume?.extractedSkills ?? []),
+      ...skills.map((s) => s.name),
+      ...DEFAULT_USER_PREFERENCES.skills,
+    ])
+  );
 
   return {
     ...DEFAULT_USER_PREFERENCES,
@@ -51,15 +82,9 @@ async function getUserPreferences(
           ),
         }
       : {}),
-    ...(skills.length > 0
-      ? {
-          skills: Array.from(
-            new Set([
-              ...skills.map((s) => s.name),
-              ...DEFAULT_USER_PREFERENCES.skills,
-            ])
-          ),
-        }
+    skills: mergedSkills,
+    ...(primaryResume?.experienceYears != null
+      ? { experienceYears: primaryResume.experienceYears }
       : {}),
     ...(profile?.targetSalaryMin
       ? { expectedSalaryMinInr: profile.targetSalaryMin }
@@ -70,16 +95,65 @@ async function getUserPreferences(
   };
 }
 
+async function loadResumeAttachment(
+  resume: {
+    fileName: string;
+    fileType: string;
+    storagePath: string | null;
+  } | null
+): Promise<EmailAttachmentPayload | undefined> {
+  if (!resume?.storagePath) return undefined;
+  try {
+    const content = await fs.readFile(resume.storagePath);
+    const contentType =
+      resume.fileType === "PDF"
+        ? "application/pdf"
+        : resume.fileType === "DOCX"
+          ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          : "application/octet-stream";
+    return {
+      filename: resume.fileName,
+      content,
+      contentType,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runJobDiscoveryForUser(
   userId: string,
   options: DiscoveryOptions = {}
 ): Promise<DiscoverySummary> {
   const triggerType = options.triggerType ?? "MANUAL";
-  const preferences = await getUserPreferences(userId);
-  const primaryResume = await prisma.resume.findFirst({
-    where: { userId, isPrimary: true },
-    select: { id: true },
-  });
+
+  const [user, settings, primaryResume, gmailConnection] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { fullName: true },
+    }),
+    prisma.automationSetting.findUnique({ where: { userId } }),
+    prisma.resume.findFirst({
+      where: { userId, isPrimary: true },
+      select: {
+        id: true,
+        fileName: true,
+        fileType: true,
+        storagePath: true,
+        extractedText: true,
+        summary: true,
+        extractedSkills: true,
+        experienceYears: true,
+        experienceLabel: true,
+      },
+    }),
+    prisma.gmailConnection.findUnique({
+      where: { userId },
+      select: { id: true },
+    }),
+  ]);
+
+  const preferences = await getUserPreferences(userId, primaryResume);
 
   const sourceResults =
     options.sourceResultsOverride ??
@@ -120,6 +194,19 @@ export async function runJobDiscoveryForUser(
   let duplicatesSkipped = 0;
   let last24HoursCount = 0;
 
+  const insertedCandidates: Array<{
+    jobId: string;
+    title: string;
+    companyName: string;
+    location: string;
+    sourceUrl: string;
+    description: string;
+    recruiterEmail: string | null;
+    matchScore: number;
+    matchedSkills: string[];
+    missingSkills: string[];
+  }> = [];
+
   for (const candidate of candidateJobs) {
     const extKey = `${candidate.source}::${candidate.externalId}`;
     const urlKey = candidate.sourceUrl.trim().toLowerCase();
@@ -149,11 +236,16 @@ export async function runJobDiscoveryForUser(
       preferences,
     });
 
+    const recruiterEmail = extractPublicRecruiterEmail(
+      candidate.description,
+      candidate.companyWebsite
+    );
+
     if (isPostedWithinLast24Hours(candidate.postedAt)) {
       last24HoursCount += 1;
     }
 
-    await prisma.$transaction(async (tx) => {
+    const createdJob = await prisma.$transaction(async (tx) => {
       const company = await tx.company.upsert({
         where: { name: candidate.companyName },
         update: {
@@ -167,7 +259,7 @@ export async function runJobDiscoveryForUser(
         },
       });
 
-      const createdJob = await tx.job.create({
+      const job = await tx.job.create({
         data: {
           userId,
           companyId: company.id,
@@ -184,6 +276,7 @@ export async function runJobDiscoveryForUser(
           skills: candidate.skills,
           source: candidate.source,
           sourceUrl: candidate.sourceUrl,
+          recruiterEmail,
           description: candidate.description,
           status: "NEW",
           postedAt: candidate.postedAt,
@@ -193,16 +286,239 @@ export async function runJobDiscoveryForUser(
       await tx.jobMatch.create({
         data: {
           userId,
-          jobId: createdJob.id,
+          jobId: job.id,
           resumeId: primaryResume?.id,
           matchScore: match.matchScore,
           matchedSkills: match.matchedSkills,
           missingSkills: match.missingSkills,
         },
       });
+
+      return job;
     });
 
     newJobsInserted += 1;
+    insertedCandidates.push({
+      jobId: createdJob.id,
+      title: candidate.title,
+      companyName: candidate.companyName,
+      location: candidate.location,
+      sourceUrl: candidate.sourceUrl,
+      description: candidate.description,
+      recruiterEmail,
+      matchScore: match.matchScore,
+      matchedSkills: match.matchedSkills,
+      missingSkills: match.missingSkills,
+    });
+  }
+
+  let queuedApplications = 0;
+  let autoSubmittedCount = 0;
+  let recruiterEmailsSent = 0;
+  let failedCount = 0;
+
+  const shouldAutoQueue =
+    options.autoQueue ??
+    Boolean(
+      triggerType === "SCHEDULED" ||
+        settings?.autoDiscoverJobs ||
+        settings?.autoTailorResume
+    );
+
+  if (shouldAutoQueue && insertedCandidates.length > 0) {
+    const timezone = normalizeTimezone(
+      settings?.timezone,
+      env.APP_TIMEZONE || "Asia/Kolkata"
+    );
+    const minMatchScore = settings?.minMatchScore ?? 80;
+    const dailyLimit = settings?.dailyApplicationLimit ?? 10;
+    const requireApproval = settings?.requireApprovalBeforeApply ?? true;
+    const dayStart = getStartOfDayInTimezone(timezone);
+
+    const todayActionsCount = await prisma.application.count({
+      where: {
+        userId,
+        createdAt: { gte: dayStart },
+        status: { not: ApplicationStatus.FAILED },
+      },
+    });
+
+    let remainingQuota = Math.max(0, dailyLimit - todayActionsCount);
+    const resumeAttachment = await loadResumeAttachment(primaryResume);
+
+    const eligible = insertedCandidates
+      .filter((c) => c.matchScore >= minMatchScore)
+      .sort((a, b) => b.matchScore - a.matchScore);
+
+    for (const item of eligible) {
+      if (remainingQuota <= 0) break;
+
+      const duplicate = await findDuplicateApplication(userId, {
+        jobId: item.jobId,
+        jobUrl: item.sourceUrl,
+        companyName: item.companyName,
+        jobTitle: item.title,
+      });
+      if (duplicate) continue;
+
+      const candidateName = user?.fullName ?? "Candidate";
+      const resumeSkills =
+        primaryResume?.extractedSkills ?? preferences.skills;
+      const experienceLabel =
+        primaryResume?.experienceLabel ?? `${preferences.experienceYears}+ years`;
+
+      const [materials, outreach] = await Promise.all([
+        generateCoverLetterAndAnswers({
+          candidateName,
+          resumeText:
+            primaryResume?.extractedText ?? primaryResume?.summary ?? "",
+          resumeSkills,
+          experienceLabel,
+          jobTitle: item.title,
+          companyName: item.companyName,
+          jobLocation: item.location,
+          jobDescription: item.description,
+          matchedSkills: item.matchedSkills,
+          missingSkills: item.missingSkills,
+        }),
+        generateRecruiterOutreachEmail({
+          candidateName,
+          resumeSkills,
+          experienceLabel,
+          jobTitle: item.title,
+          companyName: item.companyName,
+          jobLocation: item.location,
+          matchedSkills: item.matchedSkills,
+          hasAttachment: Boolean(resumeAttachment),
+        }),
+      ]);
+
+      const initialStatus = requireApproval
+        ? ApplicationStatus.PENDING_APPROVAL
+        : ApplicationStatus.READY_TO_APPLY;
+
+      const queuedApp = await prisma.$transaction(async (tx) => {
+        const app = await tx.application.create({
+          data: {
+            userId,
+            jobId: item.jobId,
+            resumeId: primaryResume?.id,
+            companyName: item.companyName,
+            jobTitle: item.title,
+            jobUrl: item.sourceUrl,
+            status: initialStatus,
+            employerResponse: requireApproval
+              ? `Queued (${item.matchScore}% match) — awaiting approval${item.recruiterEmail ? ` (HR: ${item.recruiterEmail})` : ""}`
+              : item.recruiterEmail
+                ? `Preparing recruiter outreach to ${item.recruiterEmail}`
+                : `Queued (${item.matchScore}% match) — ready for permitted browser application`,
+            coverLetter: materials.coverLetter,
+            screeningAnswers:
+              materials.commonAnswers as unknown as Prisma.InputJsonValue,
+            notes: item.recruiterEmail
+              ? `Public recruiter email: ${item.recruiterEmail}\nOutreach Subject: ${outreach.subject}\n\n${outreach.body}`
+              : `Outreach Draft Subject: ${outreach.subject}\n\n${outreach.body}`,
+            approvedByUser: !requireApproval,
+            approvedAt: !requireApproval ? new Date() : null,
+            submissionConfirmed: false,
+          },
+        });
+
+        await tx.applicationLog.create({
+          data: {
+            userId,
+            applicationId: app.id,
+            category: "APPLICATION",
+            title: `Auto-queued ${item.title} at ${item.companyName} (${item.matchScore}% match)`,
+            description: requireApproval
+              ? "Prepared tailored cover letter, form answers, and recruiter email; awaiting manual approval."
+              : "Prepared tailored materials and entered automated execution queue.",
+            status: requireApproval ? "ATTENTION" : "ACTIVE",
+          },
+        });
+
+        return app;
+      });
+
+      queuedApplications += 1;
+      remainingQuota -= 1;
+
+      if (!requireApproval && item.recruiterEmail && gmailConnection) {
+        try {
+          await sendAuthorizedRecruiterEmail({
+            userId,
+            applicationId: queuedApp.id,
+            to: item.recruiterEmail,
+            subject: outreach.subject,
+            bodyText: outreach.body,
+            attachment: resumeAttachment,
+          });
+
+          const now = new Date();
+          await prisma.$transaction(async (tx) => {
+            await tx.application.update({
+              where: { id: queuedApp.id },
+              data: {
+                status: ApplicationStatus.APPLIED,
+                submissionChannel: "AUTHORIZED_API",
+                submissionConfirmed: true,
+                submissionConfirmedAt: now,
+                appliedAt: now,
+                employerResponse: `Recruiter email sent to ${item.recruiterEmail}${resumeAttachment ? ` (${resumeAttachment.filename} attached)` : ""}`,
+              },
+            });
+
+            await tx.job.update({
+              where: { id: item.jobId },
+              data: { status: "APPLIED" },
+            });
+
+            await tx.applicationLog.create({
+              data: {
+                userId,
+                applicationId: queuedApp.id,
+                category: "APPLICATION",
+                title: `Sent recruiter email & applied to ${item.companyName}`,
+                description: `Delivered "${outreach.subject}" to ${item.recruiterEmail}${resumeAttachment ? ` with attached ${resumeAttachment.filename}` : ""}.`,
+                status: "COMPLETED",
+              },
+            });
+          });
+
+          autoSubmittedCount += 1;
+          recruiterEmailsSent += 1;
+        } catch (err) {
+          const reason =
+            err instanceof Error
+              ? err.message
+              : "Failed to send authorized recruiter email";
+          failedCount += 1;
+
+          await prisma.$transaction(async (tx) => {
+            await tx.application.update({
+              where: { id: queuedApp.id },
+              data: {
+                status: ApplicationStatus.FAILED,
+                submissionConfirmed: false,
+                failureReason: reason,
+                employerResponse: "Recruiter outreach failed",
+              },
+            });
+
+            await tx.applicationLog.create({
+              data: {
+                userId,
+                applicationId: queuedApp.id,
+                category: "APPLICATION",
+                title: `Recruiter email failed for ${item.companyName}`,
+                description: reason,
+                status: "ATTENTION",
+              },
+            });
+          });
+        }
+      }
+    }
   }
 
   const run = await prisma.$transaction(async (tx) => {
@@ -214,6 +530,10 @@ export async function runJobDiscoveryForUser(
         newJobsInserted,
         duplicatesSkipped,
         last24HoursCount,
+        queuedApplications,
+        autoSubmittedCount,
+        recruiterEmailsSent,
+        failedCount,
         sourceStatuses: sourceStatuses as unknown as Prisma.InputJsonValue,
       },
     });
@@ -222,22 +542,28 @@ export async function runJobDiscoveryForUser(
       data: {
         userId,
         category: "DISCOVERY",
-        title: `${triggerType === "MANUAL" ? "Manual" : "Scheduled"} job discovery completed`,
-        description: `Inserted ${newJobsInserted} new jobs (${last24HoursCount} posted in last 24h), skipped ${duplicatesSkipped} duplicates.`,
-        status: newJobsInserted > 0 ? "ATTENTION" : "COMPLETED",
+        title: `${triggerType === "MANUAL" ? "Manual" : "Hourly"} job discovery completed`,
+        description: `Inserted ${newJobsInserted} new jobs (${last24HoursCount} in 24h), skipped ${duplicatesSkipped} duplicates, queued ${queuedApplications} matches, sent ${recruiterEmailsSent} recruiter emails.`,
+        status:
+          failedCount > 0 || newJobsInserted > 0 ? "ATTENTION" : "COMPLETED",
       },
     });
 
-    if (newJobsInserted > 0) {
+    if (newJobsInserted > 0 || recruiterEmailsSent > 0) {
       await tx.notification.create({
         data: {
           userId,
-          title: `${newJobsInserted} new matching jobs discovered`,
+          title:
+            recruiterEmailsSent > 0
+              ? `${newJobsInserted} new jobs · ${recruiterEmailsSent} recruiter emails sent`
+              : `${newJobsInserted} new matching jobs discovered`,
           description:
-            last24HoursCount > 0
-              ? `${last24HoursCount} posted within the last 24 hours.`
-              : `Saved to your Jobs board with duplicates filtered out.`,
-          href: "/jobs",
+            queuedApplications > 0
+              ? `${queuedApplications} eligible job(s) added to your application queue.`
+              : last24HoursCount > 0
+                ? `${last24HoursCount} posted within the last 24 hours.`
+                : "Saved to your Jobs board with duplicates filtered out.",
+          href: queuedApplications > 0 ? "/applications" : "/jobs",
         },
       });
     }
@@ -252,6 +578,10 @@ export async function runJobDiscoveryForUser(
     newJobsInserted: run.newJobsInserted,
     duplicatesSkipped: run.duplicatesSkipped,
     last24HoursCount: run.last24HoursCount,
+    queuedApplications: run.queuedApplications,
+    autoSubmittedCount: run.autoSubmittedCount,
+    recruiterEmailsSent: run.recruiterEmailsSent,
+    failedCount: run.failedCount,
     sourceStatuses,
     createdAt: run.createdAt,
   };

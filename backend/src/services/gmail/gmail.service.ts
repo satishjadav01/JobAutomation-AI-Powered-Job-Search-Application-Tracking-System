@@ -12,6 +12,7 @@ import {
 import {
   getAppPasswordTransport,
   normalizeAppPassword,
+  type EmailAttachmentPayload,
   type SyncMailboxFolder,
 } from "./imap-smtp";
 
@@ -953,4 +954,185 @@ export async function getEmailDashboardStats(
     pendingResponses: pendingAppsCount,
     unreadCount,
   };
+}
+
+function buildMimeWithAttachment(params: {
+  to: string;
+  subject: string;
+  bodyText: string;
+  attachment?: EmailAttachmentPayload;
+}): string {
+  if (!params.attachment) {
+    return [
+      `To: ${params.to}`,
+      `Subject: ${params.subject}`,
+      `Content-Type: text/plain; charset="UTF-8"`,
+      ``,
+      params.bodyText,
+    ].join("\r\n");
+  }
+
+  const boundary = `jobpilot_${Date.now().toString(16)}`;
+  const safeName = params.attachment.filename.replace(/["\r\n]/g, "_");
+  const contentType =
+    params.attachment.contentType ?? "application/octet-stream";
+  const base64File =
+    params.attachment.content
+      .toString("base64")
+      .match(/.{1,76}/g)
+      ?.join("\r\n") ?? "";
+
+  return [
+    `To: ${params.to}`,
+    `Subject: ${params.subject}`,
+    `MIME-Version: 1.0`,
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    ``,
+    `--${boundary}`,
+    `Content-Type: text/plain; charset="UTF-8"`,
+    `Content-Transfer-Encoding: 7bit`,
+    ``,
+    params.bodyText,
+    ``,
+    `--${boundary}`,
+    `Content-Type: ${contentType}; name="${safeName}"`,
+    `Content-Disposition: attachment; filename="${safeName}"`,
+    `Content-Transfer-Encoding: base64`,
+    ``,
+    base64File,
+    `--${boundary}--`,
+  ].join("\r\n");
+}
+
+export async function sendAuthorizedRecruiterEmail(params: {
+  userId: string;
+  applicationId?: string;
+  to: string;
+  subject: string;
+  bodyText: string;
+  attachment?: EmailAttachmentPayload;
+}): Promise<{
+  senderAddress: string;
+  externalMessageId?: string;
+  threadId?: string;
+}> {
+  const recipient = params.to.trim().toLowerCase();
+
+  // Prevent duplicate recruiter outreach emails
+  const existingOutbound = await prisma.emailMessage.findFirst({
+    where: {
+      userId: params.userId,
+      direction: EmailDirection.OUTBOUND,
+      recipient: { equals: recipient, mode: "insensitive" },
+      ...(params.applicationId
+        ? { applicationId: params.applicationId }
+        : { subject: params.subject }),
+    },
+    select: { id: true },
+  });
+  if (existingOutbound) {
+    throw new AppError(
+      `Duplicate recruiter email prevented for ${recipient}.`,
+      409,
+      "DUPLICATE_RECRUITER_EMAIL"
+    );
+  }
+
+  const connection = await prisma.gmailConnection.findUnique({
+    where: { userId: params.userId },
+  });
+  if (!connection) {
+    throw new AppError(
+      "Gmail is not connected. Connect Gmail via OAuth 2.0 or App Password to send recruiter emails.",
+      400,
+      "GMAIL_NOT_CONNECTED"
+    );
+  }
+
+  let senderAddress = connection.gmailAddress ?? "me";
+  let externalMessageId: string | undefined;
+  let threadId: string | undefined;
+
+  if (connection.authMethod === "APP_PASSWORD") {
+    if (!connection.gmailAddress) {
+      throw new AppError(
+        "Gmail address missing on App Password connection.",
+        400,
+        "GMAIL_NOT_CONNECTED"
+      );
+    }
+    const appPassword = decryptSecret(connection.encryptedAccessToken);
+    const result = await getAppPasswordTransport().sendReply({
+      gmailAddress: connection.gmailAddress,
+      appPassword,
+      to: recipient,
+      subject: params.subject,
+      text: params.bodyText,
+      attachments: params.attachment ? [params.attachment] : undefined,
+    });
+    senderAddress = connection.gmailAddress;
+    externalMessageId = result.messageId;
+  } else {
+    const oauthToken = await getValidGmailAccessToken(params.userId);
+    senderAddress = oauthToken.gmailAddress ?? senderAddress;
+
+    const rawMime = buildMimeWithAttachment({
+      to: recipient,
+      subject: params.subject,
+      bodyText: params.bodyText,
+      attachment: params.attachment,
+    });
+
+    const encodedRaw = Buffer.from(rawMime, "utf8")
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+    const sendRes = await fetch(`${env.GMAIL_API_BASE}/users/me/messages/send`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${oauthToken.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ raw: encodedRaw }),
+    });
+
+    if (!sendRes.ok) {
+      throw new AppError(
+        `Gmail API failed to send recruiter email (HTTP ${sendRes.status})`,
+        502,
+        "GMAIL_SEND_FAILED"
+      );
+    }
+
+    const sendJson = (await sendRes.json().catch(() => ({}))) as {
+      id?: string;
+      threadId?: string;
+    };
+    externalMessageId = sendJson.id;
+    threadId = sendJson.threadId;
+  }
+
+  await prisma.emailMessage.create({
+    data: {
+      userId: params.userId,
+      applicationId: params.applicationId,
+      externalMessageId,
+      threadId,
+      sender: senderAddress,
+      recipient,
+      subject: params.subject,
+      bodyPreview: params.bodyText.slice(0, 4000),
+      direction: EmailDirection.OUTBOUND,
+      category: EmailCategory.OTHER,
+      replyApproved: true,
+      replySent: true,
+      replySentAt: new Date(),
+      isRead: true,
+      receivedAt: new Date(),
+    },
+  });
+
+  return { senderAddress, externalMessageId, threadId };
 }

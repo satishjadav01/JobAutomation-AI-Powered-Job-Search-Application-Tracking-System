@@ -425,3 +425,58 @@ export async function generateCoverLetterAndAnswers(params: {
     analysisMode: "deterministic",
   };
 }
+
+export async function generateRecruiterOutreachEmail(params: {
+  candidateName: string;
+  resumeSkills: string[];
+  experienceLabel: string;
+  jobTitle: string;
+  companyName: string;
+  jobLocation: string;
+  matchedSkills: string[];
+  hasAttachment: boolean;
+}): Promise<{ subject: string; body: string; analysisMode: string }> {
+  const topSkills =
+    params.matchedSkills.slice(0, 5).join(", ") ||
+    params.resumeSkills.slice(0, 5).join(", ") ||
+    "React.js, Next.js, Node.js, TypeScript";
+
+  try {
+    const ai = await callJsonPrompt<{ subject: string; body: string }>(
+      `Write a concise, respectful, high-impact application email to a recruiter/HR contact as JSON { "subject": string, "body": string }.\nKeep subject under 90 chars and body under 170 words. Do not exaggerate or make false claims.\n\nCandidate: ${params.candidateName} (${params.experienceLabel})\nMatched Skills: ${topSkills}\nTarget Role: ${params.jobTitle} at ${params.companyName} (${params.jobLocation})\nResume Attached: ${params.hasAttachment ? "Yes" : "Summary included"}`
+    );
+
+    if (ai?.data?.subject && ai.data.body) {
+      return {
+        subject: ai.data.subject.slice(0, 140),
+        body: ai.data.body,
+        analysisMode: ai.mode,
+      };
+    }
+  } catch {
+    // Fall back to clean deterministic outreach template
+  }
+
+  const subject = `Application for ${params.jobTitle} — ${params.candidateName} (${topSkills.split(",")[0].trim()}, ${params.experienceLabel})`;
+
+  const body = [
+    `Hello ${params.companyName} Hiring Team,`,
+    ``,
+    `I am writing to apply for the ${params.jobTitle} position${params.jobLocation ? ` (${params.jobLocation})` : ""} at ${params.companyName}. I bring ${params.experienceLabel} of hands-on full-stack development experience working with ${topSkills}.`,
+    ``,
+    `Highlights from my work include building responsive React.js / Next.js interfaces, type-safe Node.js / Express REST APIs, and PostgreSQL / MongoDB data models with a focus on clean architecture and reliable production delivery.`,
+    ``,
+    params.hasAttachment
+      ? `I have attached my updated resume for your review and would appreciate the opportunity to discuss how I can contribute to ${params.companyName}'s engineering team.`
+      : `I would welcome the opportunity to share my resume and discuss how my background aligns with ${params.companyName}'s engineering team.`,
+    ``,
+    `Best regards,`,
+    params.candidateName,
+  ].join("\n");
+
+  return {
+    subject,
+    body,
+    analysisMode: "deterministic",
+  };
+}

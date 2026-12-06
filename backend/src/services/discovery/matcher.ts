@@ -316,3 +316,86 @@ export function scoreDiscoveredJob(params: {
     missingSkills,
   };
 }
+
+const IGNORED_EMAIL_PREFIXES = [
+  "noreply",
+  "no-reply",
+  "donotreply",
+  "do-not-reply",
+  "bounce",
+  "mailer-daemon",
+  "privacy",
+  "legal",
+  "abuse",
+  "unsubscribe",
+];
+
+const IGNORED_EMAIL_DOMAINS = [
+  "example.com",
+  "test.com",
+  "sentry.io",
+  "wixpress.com",
+  "w3.org",
+];
+
+const RECRUITER_PREFIX_PRIORITY = [
+  "hr",
+  "hiring",
+  "careers",
+  "jobs",
+  "talent",
+  "recruiting",
+  "recruitment",
+  "people",
+];
+
+export function extractPublicRecruiterEmail(
+  text: string | null | undefined,
+  companyWebsite?: string | null
+): string | null {
+  if (!text) return null;
+  const matches = text.match(
+    /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g
+  );
+  if (!matches || matches.length === 0) return null;
+
+  let companyHost = "";
+  if (companyWebsite) {
+    try {
+      companyHost = new URL(companyWebsite).hostname
+        .replace(/^www\./i, "")
+        .toLowerCase();
+    } catch {
+      companyHost = "";
+    }
+  }
+
+  const candidates = Array.from(
+    new Set(matches.map((m) => m.trim().toLowerCase()))
+  ).filter((email) => {
+    const [local, domain] = email.split("@");
+    if (!local || !domain) return false;
+    if (IGNORED_EMAIL_PREFIXES.some((p) => local.startsWith(p))) return false;
+    if (IGNORED_EMAIL_DOMAINS.some((d) => domain.endsWith(d))) return false;
+    return true;
+  });
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    const scoreEmail = (email: string) => {
+      const [local, domain] = email.split("@");
+      let score = 0;
+      if (RECRUITER_PREFIX_PRIORITY.some((p) => local.startsWith(p))) {
+        score += 10;
+      }
+      if (companyHost && domain.endsWith(companyHost)) {
+        score += 5;
+      }
+      return score;
+    };
+    return scoreEmail(b) - scoreEmail(a);
+  });
+
+  return candidates[0];
+}

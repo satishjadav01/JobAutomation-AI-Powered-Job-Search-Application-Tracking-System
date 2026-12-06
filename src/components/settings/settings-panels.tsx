@@ -36,9 +36,14 @@ interface ProfilePayload {
     targetRole?: string | null;
   } | null;
   automationSettings: {
+    autoDiscoverJobs: boolean;
+    autoTailorResume: boolean;
     compactDensity: boolean;
     emailNotifications: boolean;
     requireApprovalBeforeApply: boolean;
+    dailyApplicationLimit: number;
+    minMatchScore: number;
+    timezone: string;
   } | null;
 }
 
@@ -51,9 +56,14 @@ export function SettingsPanels() {
   const [email, setEmail] = React.useState("alex@jobpilot.ai");
   const [targetRole, setTargetRole] = React.useState("");
   const [location, setLocation] = React.useState("");
+  const [autoDiscoverJobs, setAutoDiscoverJobs] = React.useState(false);
+  const [autoTailorResume, setAutoTailorResume] = React.useState(false);
   const [compactDensity, setCompactDensity] = React.useState(false);
   const [emailNotifications, setEmailNotifications] = React.useState(true);
   const [requireApproval, setRequireApproval] = React.useState(true);
+  const [dailyApplicationLimit, setDailyApplicationLimit] = React.useState("10");
+  const [minMatchScore, setMinMatchScore] = React.useState("80");
+  const [timezone, setTimezone] = React.useState("Asia/Kolkata");
 
   const [saving, setSaving] = React.useState(false);
   const [savedNotice, setSavedNotice] = React.useState<string | null>(null);
@@ -72,11 +82,18 @@ export function SettingsPanels() {
         setTargetRole(data.profile?.targetRole ?? "");
         setLocation(data.profile?.location ?? "");
         if (data.automationSettings) {
+          setAutoDiscoverJobs(data.automationSettings.autoDiscoverJobs);
+          setAutoTailorResume(data.automationSettings.autoTailorResume);
           setCompactDensity(data.automationSettings.compactDensity);
           setEmailNotifications(data.automationSettings.emailNotifications);
           setRequireApproval(
             data.automationSettings.requireApprovalBeforeApply
           );
+          setDailyApplicationLimit(
+            String(data.automationSettings.dailyApplicationLimit ?? 10)
+          );
+          setMinMatchScore(String(data.automationSettings.minMatchScore ?? 80));
+          setTimezone(data.automationSettings.timezone || "Asia/Kolkata");
         }
       })
       .catch(() => undefined);
@@ -100,9 +117,14 @@ export function SettingsPanels() {
         apiRequest("/profile/settings", {
           method: "PUT",
           body: JSON.stringify({
+            autoDiscoverJobs,
+            autoTailorResume,
             compactDensity,
             emailNotifications,
             requireApprovalBeforeApply: requireApproval,
+            dailyApplicationLimit: Number(dailyApplicationLimit) || 10,
+            minMatchScore: Number(minMatchScore) || 80,
+            timezone: timezone.trim() || "Asia/Kolkata",
           }),
         }),
       ]);
@@ -176,7 +198,80 @@ export function SettingsPanels() {
 
           <Separator />
 
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="space-y-2">
+              <Label htmlFor="min-match-score">Min Match Score (%)</Label>
+              <Input
+                id="min-match-score"
+                type="number"
+                min={0}
+                max={100}
+                value={minMatchScore}
+                onChange={(e) => setMinMatchScore(e.target.value)}
+                disabled={!user}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="daily-limit">Daily Application Limit</Label>
+              <Input
+                id="daily-limit"
+                type="number"
+                min={1}
+                max={100}
+                value={dailyApplicationLimit}
+                onChange={(e) => setDailyApplicationLimit(e.target.value)}
+                disabled={!user}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="app-timezone">Schedule Timezone</Label>
+              <Input
+                id="app-timezone"
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                placeholder="Asia/Kolkata"
+                disabled={!user}
+              />
+            </div>
+          </div>
+
+          <Separator />
+
           <div className="space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label htmlFor="hourly-discovery">
+                  Hourly Automatic Job Discovery (Every 1 Hour)
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Runs via BullMQ + Redis on cron 0 * * * * in your timezone.
+                </p>
+              </div>
+              <Switch
+                id="hourly-discovery"
+                checked={autoDiscoverJobs}
+                onCheckedChange={setAutoDiscoverJobs}
+                disabled={!user}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label htmlFor="auto-queue">
+                  Auto-queue matching jobs & recruiter outreach
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Automatically prepares cover letters, answers, and personalized HR emails for high-match jobs.
+                </p>
+              </div>
+              <Switch
+                id="auto-queue"
+                checked={autoTailorResume}
+                onCheckedChange={setAutoTailorResume}
+                disabled={!user}
+              />
+            </div>
+
             <div className="flex items-center justify-between gap-4">
               <div className="space-y-0.5">
                 <Label htmlFor="compact-mode">Compact table density</Label>

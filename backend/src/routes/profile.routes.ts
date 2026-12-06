@@ -4,6 +4,7 @@ import { NotFoundError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
 import { validate } from "../middleware/validate";
+import { scheduleUserDiscovery } from "../queues/job-discovery.queue";
 import {
   createResumeSchema,
   createSkillSchema,
@@ -260,6 +261,15 @@ profileRouter.put(
           ...body,
         },
       });
+
+      if (body.autoDiscoverJobs !== undefined || body.timezone !== undefined) {
+        void scheduleUserDiscovery(
+          userId,
+          settings.autoDiscoverJobs,
+          undefined,
+          settings.timezone
+        ).catch(() => undefined);
+      }
 
       res.json({ success: true, data: settings });
     } catch (err) {

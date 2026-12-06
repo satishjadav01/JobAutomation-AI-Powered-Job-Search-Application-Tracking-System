@@ -1,0 +1,15 @@
+-- AlterTable
+ALTER TABLE "Resume" ADD COLUMN IF NOT EXISTS "storagePath" TEXT;
+
+-- AlterTable
+ALTER TABLE "Job" ADD COLUMN IF NOT EXISTS "recruiterEmail" TEXT;
+
+-- AlterTable
+ALTER TABLE "DiscoveryRun"
+  ADD COLUMN IF NOT EXISTS "queuedApplications" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "autoSubmittedCount" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "recruiterEmailsSent" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "failedCount" INTEGER NOT NULL DEFAULT 0;
+
+-- AlterTable
+ALTER TABLE "AutomationSetting" ADD COLUMN IF NOT EXISTS "timezone" TEXT NOT NULL DEFAULT 'Asia/Kolkata';

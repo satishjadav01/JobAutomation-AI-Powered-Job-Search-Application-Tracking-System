@@ -3,7 +3,19 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Calendar, Database, LogIn, Mail, Search, X } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  Calendar,
+  Clock,
+  Database,
+  LogIn,
+  Mail,
+  Search,
+  Send,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -106,6 +118,27 @@ interface BackendDashboardResponse {
     receivedAt: string;
     isRead: boolean;
   }[];
+  automation?: {
+    lastDiscoveryAt: string | null;
+    nextDiscoveryAt: string | null;
+    discoveryFrequency: string;
+    discoveryCron: string;
+    timezone: string;
+    autoDiscoverJobs: boolean;
+    autoTailorResume: boolean;
+    minMatchScore: number;
+    dailyApplicationLimit: number;
+    jobsFoundToday: number;
+    newMatchingJobs: number;
+    applicationsSubmittedToday: number;
+    recruiterEmailsSentToday: number;
+    failedTasks: number;
+    workerStatus: "running" | "idle" | "unavailable";
+    schedulerAvailable: boolean;
+    schedulerReason: string | null;
+    queueName: string;
+    activeSchedulersCount: number;
+  };
 }
 
 function daysSince(iso: string): number {
@@ -496,6 +529,158 @@ export function DashboardView() {
         hasActiveFilters={hasActiveFilters}
         onResetFilters={handleResetFilters}
       />
+
+      {/* Hourly Automatic Job Discovery & Worker Telemetry */}
+      {liveData?.automation ? (
+        <Card>
+          <CardHeader className="flex flex-col gap-2 space-y-0 pb-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle className="text-base">
+                  Hourly Automatic Job Discovery
+                </CardTitle>
+                <Badge variant="outline">
+                  {liveData.automation.discoveryFrequency} ({liveData.automation.discoveryCron})
+                </Badge>
+                <Badge variant="outline">{liveData.automation.timezone}</Badge>
+              </div>
+              <CardDescription>
+                {liveData.automation.schedulerAvailable
+                  ? `BullMQ queue "${liveData.automation.queueName}" (${liveData.automation.activeSchedulersCount} active hourly schedule${liveData.automation.activeSchedulersCount === 1 ? "" : "s"}).`
+                  : liveData.automation.schedulerReason ??
+                    "Redis unavailable — configure REDIS_URL to run hourly background workers 24/7."}
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge
+                variant={
+                  liveData.automation.workerStatus === "running"
+                    ? "success"
+                    : liveData.automation.workerStatus === "idle"
+                      ? "secondary"
+                      : "warning"
+                }
+              >
+                <Activity className="mr-1 h-3 w-3" />
+                Worker:{" "}
+                {liveData.automation.workerStatus === "running"
+                  ? "Running"
+                  : liveData.automation.workerStatus === "idle"
+                    ? "Idle"
+                    : "Unavailable"}
+              </Badge>
+              <Button variant="outline" size="sm" asChild>
+                <Link href="/jobs">Manage Discovery</Link>
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
+              <div className="rounded-lg border bg-muted/20 p-3">
+                <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <Clock className="h-3 w-3" />
+                  Last Discovery
+                </p>
+                <p className="mt-1 text-xs font-semibold text-foreground">
+                  {liveData.automation.lastDiscoveryAt
+                    ? new Date(
+                        liveData.automation.lastDiscoveryAt
+                      ).toLocaleString("en-IN", {
+                        timeZone: liveData.automation.timezone,
+                        month: "short",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })
+                    : "Not run yet"}
+                </p>
+              </div>
+
+              <div className="rounded-lg border bg-muted/20 p-3">
+                <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <Clock className="h-3 w-3" />
+                  Next Discovery
+                </p>
+                <p className="mt-1 text-xs font-semibold text-foreground">
+                  {liveData.automation.nextDiscoveryAt
+                    ? new Date(
+                        liveData.automation.nextDiscoveryAt
+                      ).toLocaleString("en-IN", {
+                        timeZone: liveData.automation.timezone,
+                        month: "short",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })
+                    : "Pending"}
+                </p>
+              </div>
+
+              <div className="rounded-lg border bg-muted/20 p-3">
+                <p className="text-[11px] text-muted-foreground">Frequency</p>
+                <p className="mt-1 text-xs font-semibold text-foreground">
+                  {liveData.automation.discoveryFrequency}
+                </p>
+              </div>
+
+              <div className="rounded-lg border bg-muted/20 p-3">
+                <p className="text-[11px] text-muted-foreground">
+                  Jobs Found Today
+                </p>
+                <p className="mt-1 text-lg font-semibold text-foreground">
+                  {liveData.automation.jobsFoundToday}
+                </p>
+              </div>
+
+              <div className="rounded-lg border bg-muted/20 p-3">
+                <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <Sparkles className="h-3 w-3" />
+                  New Matching Jobs
+                </p>
+                <p className="mt-1 text-lg font-semibold text-foreground">
+                  {liveData.automation.newMatchingJobs}
+                </p>
+              </div>
+
+              <div className="rounded-lg border bg-muted/20 p-3">
+                <p className="text-[11px] text-muted-foreground">
+                  Applied Today
+                </p>
+                <p className="mt-1 text-lg font-semibold text-foreground">
+                  {liveData.automation.applicationsSubmittedToday}
+                </p>
+              </div>
+
+              <div className="rounded-lg border bg-muted/20 p-3">
+                <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <Send className="h-3 w-3" />
+                  Recruiter Emails Today
+                </p>
+                <p className="mt-1 text-lg font-semibold text-foreground">
+                  {liveData.automation.recruiterEmailsSentToday}
+                </p>
+              </div>
+
+              <div className="rounded-lg border bg-muted/20 p-3">
+                <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <AlertTriangle className="h-3 w-3" />
+                  Failed Tasks
+                </p>
+                <p
+                  className={cn(
+                    "mt-1 text-lg font-semibold",
+                    liveData.automation.failedTasks > 0
+                      ? "text-destructive"
+                      : "text-foreground"
+                  )}
+                >
+                  {liveData.automation.failedTasks}
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
 
       {/* Primary Time-Series Charts */}
       <div className="grid gap-6 lg:grid-cols-2">

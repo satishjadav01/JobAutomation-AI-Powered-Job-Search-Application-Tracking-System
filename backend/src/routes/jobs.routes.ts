@@ -113,13 +113,18 @@ function buildDefaultSourceStatuses(): SourceStatus[] {
 jobsRouter.get("/discovery/status", async (req, res, next) => {
   try {
     const userId = req.user!.id;
+    const settings = await prisma.automationSetting.findUnique({
+      where: { userId },
+      select: { autoDiscoverJobs: true, timezone: true },
+    });
+
     const [latestRun, schedulerStatus, last24HoursStoredCount] =
       await Promise.all([
         prisma.discoveryRun.findFirst({
           where: { userId },
           orderBy: { createdAt: "desc" },
         }),
-        getSchedulerStatus(),
+        getSchedulerStatus(settings?.timezone),
         prisma.job.count({
           where: {
             userId,
@@ -133,6 +138,7 @@ jobsRouter.get("/discovery/status", async (req, res, next) => {
       data: {
         preferences: DEFAULT_USER_PREFERENCES,
         scheduler: schedulerStatus,
+        autoDiscoverJobs: settings?.autoDiscoverJobs ?? false,
         last24HoursStoredCount,
         latestRun,
         sources: latestRun
@@ -182,11 +188,16 @@ jobsRouter.post(
   async (req, res, next) => {
     try {
       const userId = req.user!.id;
-      const { enabled, cron } = req.validated!.body as z.infer<
+      const { enabled, cron, timezone } = req.validated!.body as z.infer<
         typeof scheduleDiscoverySchema
       >;
 
-      const scheduler = await scheduleUserDiscovery(userId, enabled, cron);
+      const scheduler = await scheduleUserDiscovery(
+        userId,
+        enabled,
+        cron,
+        timezone
+      );
       if (!scheduler.available) {
         throw new AppError(
           scheduler.reason ?? "BullMQ scheduler requires an active Redis connection",

@@ -73,13 +73,20 @@ interface SourceStatus {
 interface SchedulerStatus {
   available: boolean;
   status: "connected" | "unavailable";
+  workerStatus?: "running" | "idle" | "unavailable";
   queueName: string;
   cron: string;
+  timezone?: string;
+  frequencyLabel?: string;
+  activeSchedulersCount?: number;
+  failedJobsCount?: number;
+  nextRunAt?: string | null;
   reason?: string;
 }
 
 interface DiscoveryStatusPayload {
   scheduler: SchedulerStatus;
+  autoDiscoverJobs?: boolean;
   last24HoursStoredCount: number;
   latestRun: {
     id: string;
@@ -87,6 +94,9 @@ interface DiscoveryStatusPayload {
     newJobsInserted: number;
     duplicatesSkipped: number;
     last24HoursCount: number;
+    queuedApplications?: number;
+    autoSubmittedCount?: number;
+    recruiterEmailsSent?: number;
     createdAt: string;
   } | null;
   sources: SourceStatus[];
@@ -259,18 +269,23 @@ export function JobDiscoveryView() {
   const handleScheduleToggle = async () => {
     if (!user) return;
     setError(null);
+    const nextEnabled = !(discoveryStatus?.autoDiscoverJobs ?? false);
     try {
       await apiRequest("/jobs/discovery/schedule", {
         method: "POST",
-        body: JSON.stringify({ enabled: true }),
+        body: JSON.stringify({ enabled: nextEnabled }),
       });
-      setBannerMessage("BullMQ recurring job search scheduled.");
+      setBannerMessage(
+        nextEnabled
+          ? "Hourly BullMQ job discovery scheduled (0 * * * *)."
+          : "Hourly BullMQ job discovery paused."
+      );
       await loadMeta();
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
-          : "Unable to enable BullMQ schedule."
+          : "Unable to update hourly BullMQ schedule."
       );
     }
   };
@@ -480,7 +495,9 @@ export function JobDiscoveryView() {
                   onClick={() => void handleScheduleToggle()}
                 >
                   <CalendarClock className="h-3.5 w-3.5" />
-                  Enable BullMQ Schedule
+                  {discoveryStatus?.autoDiscoverJobs
+                    ? "Disable Hourly Schedule"
+                    : "Enable Hourly Schedule"}
                 </Button>
                 <Button
                   type="button"
@@ -499,7 +516,7 @@ export function JobDiscoveryView() {
                   <div className="flex items-center gap-2">
                     <CalendarClock className="h-4 w-4 text-primary" />
                     <span className="font-medium text-foreground">
-                      BullMQ + Redis Scheduled Search ({discoveryStatus.scheduler.cron})
+                      {discoveryStatus.scheduler.frequencyLabel ?? "Every 1 Hour"} · BullMQ + Redis ({discoveryStatus.scheduler.cron} · {discoveryStatus.scheduler.timezone ?? "Asia/Kolkata"})
                     </span>
                     <Badge
                       variant={
@@ -509,13 +526,13 @@ export function JobDiscoveryView() {
                       }
                     >
                       {discoveryStatus.scheduler.available
-                        ? "Connected"
+                        ? `Worker: ${discoveryStatus.scheduler.workerStatus ?? "running"}`
                         : "Unavailable"}
                     </Badge>
                   </div>
                   <span className="text-muted-foreground">
                     {discoveryStatus.scheduler.available
-                      ? `Queue: ${discoveryStatus.scheduler.queueName}`
+                      ? `Queue: ${discoveryStatus.scheduler.queueName}${discoveryStatus.scheduler.nextRunAt ? ` · Next run: ${new Date(discoveryStatus.scheduler.nextRunAt).toLocaleString("en-IN", { timeZone: discoveryStatus.scheduler.timezone ?? "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}` : ""}`
                       : discoveryStatus.scheduler.reason}
                   </span>
                 </div>

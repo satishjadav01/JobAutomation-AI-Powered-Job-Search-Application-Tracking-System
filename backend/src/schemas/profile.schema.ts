@@ -56,4 +56,5 @@ export const updateAutomationSettingsSchema = z.object({
   minMatchScore: z.coerce.number().int().min(0).max(100).optional(),
   emailNotifications: z.boolean().optional(),
   compactDensity: z.boolean().optional(),
+  timezone: z.string().trim().min(2).max(60).optional(),
 });

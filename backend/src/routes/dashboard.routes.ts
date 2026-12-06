@@ -1,8 +1,14 @@
 import { Router } from "express";
 import { z } from "zod";
+import { env } from "../config/env";
 import { prisma } from "../lib/prisma";
+import {
+  getStartOfDayInTimezone,
+  normalizeTimezone,
+} from "../lib/timezone";
 import { requireAuth } from "../middleware/auth";
 import { validate } from "../middleware/validate";
+import { getSchedulerStatus } from "../queues/job-discovery.queue";
 import { getEmailDashboardStats } from "../services/gmail/gmail.service";
 
 export const dashboardRouter = Router();
@@ -34,50 +40,117 @@ dashboardRouter.get(
       const { range } = req.validated!.query as z.infer<typeof rangeSchema>;
       const cutoff = getRangeCutoff(range);
 
-      const [jobs, applications, logs, emailStats, recentEmails] =
-        await Promise.all([
-          prisma.job.findMany({
-            where: {
-              userId,
-              ...(cutoff ? { postedAt: { gte: cutoff } } : {}),
+      const settings = await prisma.automationSetting.findUnique({
+        where: { userId },
+      });
+      const timezone = normalizeTimezone(
+        settings?.timezone,
+        env.APP_TIMEZONE || "Asia/Kolkata"
+      );
+      const dayStart = getStartOfDayInTimezone(timezone);
+      const minMatchScore = settings?.minMatchScore ?? 80;
+
+      const [
+        jobs,
+        applications,
+        logs,
+        emailStats,
+        recentEmails,
+        latestDiscoveryRun,
+        schedulerStatus,
+        jobsFoundToday,
+        newMatchingJobs,
+        applicationsSubmittedToday,
+        recruiterEmailsSentToday,
+        failedApplicationsToday,
+        failedSystemLogsToday,
+      ] = await Promise.all([
+        prisma.job.findMany({
+          where: {
+            userId,
+            ...(cutoff ? { postedAt: { gte: cutoff } } : {}),
+          },
+          include: {
+            company: true,
+            jobMatches: { where: { userId }, take: 1 },
+          },
+          orderBy: { postedAt: "desc" },
+        }),
+        prisma.application.findMany({
+          where: {
+            userId,
+            ...(cutoff ? { appliedAt: { gte: cutoff } } : {}),
+          },
+          include: {
+            job: { include: { company: true } },
+            resume: { select: { id: true, title: true, fileName: true } },
+          },
+          orderBy: { appliedAt: "desc" },
+        }),
+        prisma.applicationLog.findMany({
+          where: {
+            userId,
+            ...(cutoff ? { createdAt: { gte: cutoff } } : {}),
+          },
+          orderBy: { createdAt: "desc" },
+          take: 25,
+        }),
+        getEmailDashboardStats(userId),
+        prisma.emailMessage.findMany({
+          where: { userId, direction: "INBOUND" },
+          include: {
+            application: {
+              include: { job: { include: { company: true } } },
             },
-            include: {
-              company: true,
-              jobMatches: { where: { userId }, take: 1 },
-            },
-            orderBy: { postedAt: "desc" },
-          }),
-          prisma.application.findMany({
-            where: {
-              userId,
-              ...(cutoff ? { appliedAt: { gte: cutoff } } : {}),
-            },
-            include: {
-              job: { include: { company: true } },
-              resume: { select: { id: true, title: true, fileName: true } },
-            },
-            orderBy: { appliedAt: "desc" },
-          }),
-          prisma.applicationLog.findMany({
-            where: {
-              userId,
-              ...(cutoff ? { createdAt: { gte: cutoff } } : {}),
-            },
-            orderBy: { createdAt: "desc" },
-            take: 25,
-          }),
-          getEmailDashboardStats(userId),
-          prisma.emailMessage.findMany({
-            where: { userId, direction: "INBOUND" },
-            include: {
-              application: {
-                include: { job: { include: { company: true } } },
-              },
-            },
-            orderBy: { receivedAt: "desc" },
-            take: 5,
-          }),
-        ]);
+          },
+          orderBy: { receivedAt: "desc" },
+          take: 5,
+        }),
+        prisma.discoveryRun.findFirst({
+          where: { userId },
+          orderBy: { createdAt: "desc" },
+        }),
+        getSchedulerStatus(timezone),
+        prisma.job.count({
+          where: { userId, createdAt: { gte: dayStart } },
+        }),
+        prisma.jobMatch.count({
+          where: {
+            userId,
+            createdAt: { gte: dayStart },
+            matchScore: { gte: minMatchScore },
+          },
+        }),
+        prisma.application.count({
+          where: {
+            userId,
+            submissionConfirmed: true,
+            appliedAt: { gte: dayStart },
+          },
+        }),
+        prisma.emailMessage.count({
+          where: {
+            userId,
+            direction: "OUTBOUND",
+            receivedAt: { gte: dayStart },
+          },
+        }),
+        prisma.application.count({
+          where: {
+            userId,
+            status: "FAILED",
+            updatedAt: { gte: dayStart },
+          },
+        }),
+        prisma.applicationLog.count({
+          where: {
+            userId,
+            category: "SYSTEM",
+            status: "ATTENTION",
+            createdAt: { gte: dayStart },
+          },
+        }),
+      ]);
 
       const totalJobsFound = jobs.length;
       const totalApplications = applications.length;
@@ -184,6 +257,30 @@ dashboardRouter.get(
           },
           dailyActivity: Array.from(dailyMap.values()),
           weeklySearch: Array.from(weeklyMap.values()),
+          automation: {
+            lastDiscoveryAt: latestDiscoveryRun?.createdAt ?? null,
+            nextDiscoveryAt: schedulerStatus.nextRunAt,
+            discoveryFrequency: schedulerStatus.frequencyLabel,
+            discoveryCron: schedulerStatus.cron,
+            timezone,
+            autoDiscoverJobs: settings?.autoDiscoverJobs ?? false,
+            autoTailorResume: settings?.autoTailorResume ?? false,
+            minMatchScore,
+            dailyApplicationLimit: settings?.dailyApplicationLimit ?? 10,
+            jobsFoundToday,
+            newMatchingJobs,
+            applicationsSubmittedToday,
+            recruiterEmailsSentToday,
+            failedTasks:
+              failedApplicationsToday +
+              failedSystemLogsToday +
+              schedulerStatus.failedJobsCount,
+            workerStatus: schedulerStatus.workerStatus,
+            schedulerAvailable: schedulerStatus.available,
+            schedulerReason: schedulerStatus.reason ?? null,
+            queueName: schedulerStatus.queueName,
+            activeSchedulersCount: schedulerStatus.activeSchedulersCount,
+          },
           jobs,
           applications,
           logs,

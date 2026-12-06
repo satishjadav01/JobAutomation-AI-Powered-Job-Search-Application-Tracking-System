@@ -12,7 +12,9 @@ const server = app.listen(env.PORT, () => {
   console.log(
     `JobPilot AI backend listening on http://127.0.0.1:${env.PORT} (${env.NODE_ENV})`
   );
-  void initializeDiscoveryScheduler().then((scheduler) => {
+  void initializeDiscoveryScheduler({
+    startWorker: process.env.SEPARATE_WORKER !== "true",
+  }).then((scheduler) => {
     if (scheduler.available) {
       console.log(`BullMQ scheduler connected (${scheduler.queueName})`);
     } else {

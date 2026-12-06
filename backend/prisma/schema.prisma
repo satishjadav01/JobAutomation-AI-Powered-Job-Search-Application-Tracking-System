@@ -112,6 +112,7 @@ model Resume {
   fileType        String    @default("MANUAL")
   fileSizeBytes   Int?
   fileUrl         String?
+  storagePath     String?
   summary         String?
   extractedText   String?
   extractedSkills String[]  @default([])
@@ -175,6 +176,7 @@ model Job {
   skills               String[]  @default([])
   source               String    @default("Manual")
   sourceUrl            String?
+  recruiterEmail       String?
   description          String?
   status               JobStatus @default(NEW)
   isSaved              Boolean   @default(false)
@@ -195,15 +197,19 @@ model Job {
 }
 
 model DiscoveryRun {
-  id                String   @id @default(cuid())
-  userId            String
-  triggerType       String   @default("MANUAL")
-  totalFetched      Int      @default(0)
-  newJobsInserted   Int      @default(0)
-  duplicatesSkipped Int      @default(0)
-  last24HoursCount  Int      @default(0)
-  sourceStatuses    Json
-  createdAt         DateTime @default(now())
+  id                  String   @id @default(cuid())
+  userId              String
+  triggerType         String   @default("MANUAL")
+  totalFetched        Int      @default(0)
+  newJobsInserted     Int      @default(0)
+  duplicatesSkipped   Int      @default(0)
+  last24HoursCount    Int      @default(0)
+  queuedApplications  Int      @default(0)
+  autoSubmittedCount  Int      @default(0)
+  recruiterEmailsSent Int      @default(0)
+  failedCount         Int      @default(0)
+  sourceStatuses      Json
+  createdAt           DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -355,6 +361,7 @@ model AutomationSetting {
   minMatchScore              Int      @default(80)
   emailNotifications         Boolean  @default(true)
   compactDensity             Boolean  @default(false)
+  timezone                   String   @default("Asia/Kolkata")
   updatedAt                  DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)

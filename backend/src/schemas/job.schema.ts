@@ -127,4 +127,5 @@ export const discoverJobsSchema = z.object({
 export const scheduleDiscoverySchema = z.object({
   enabled: z.boolean(),
   cron: z.string().trim().min(5).max(60).optional(),
+  timezone: z.string().trim().min(2).max(60).optional(),
 });

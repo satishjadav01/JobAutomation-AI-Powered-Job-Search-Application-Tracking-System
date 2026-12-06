@@ -15,6 +15,12 @@ export interface FetchedImapEmail {
   receivedAt: Date;
 }
 
+export interface EmailAttachmentPayload {
+  filename: string;
+  content: Buffer;
+  contentType?: string;
+}
+
 export interface SendSmtpReplyParams {
   gmailAddress: string;
   appPassword: string;
@@ -22,6 +28,7 @@ export interface SendSmtpReplyParams {
   subject: string;
   text: string;
   inReplyTo?: string;
+  attachments?: EmailAttachmentPayload[];
 }
 
 export interface AppPasswordTransport {
@@ -282,7 +289,15 @@ const defaultTransport: AppPasswordTransport = {
     }
   },
 
-  async sendReply({ gmailAddress, appPassword, to, subject, text, inReplyTo }) {
+  async sendReply({
+    gmailAddress,
+    appPassword,
+    to,
+    subject,
+    text,
+    inReplyTo,
+    attachments,
+  }) {
     const cleanPassword = normalizeAppPassword(appPassword);
     const smtp = createSmtpTransporter(gmailAddress, cleanPassword);
 
@@ -295,6 +310,7 @@ const defaultTransport: AppPasswordTransport = {
         ...(inReplyTo && inReplyTo.includes("@")
           ? { inReplyTo, references: inReplyTo }
           : {}),
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
       });
       return { messageId: info.messageId };
     } catch (err) {
