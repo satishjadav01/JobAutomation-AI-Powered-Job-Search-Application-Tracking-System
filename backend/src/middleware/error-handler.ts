@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import type { NextFunction, Request, Response } from "express";
+import multer from "multer";
 import { ZodError } from "zod";
 import { env } from "../config/env";
 import { AppError } from "../lib/errors";
@@ -30,6 +31,17 @@ export function errorHandler(
       error: {
         code: "INVALID_JSON",
         message: "Malformed JSON request body",
+      },
+    });
+    return;
+  }
+
+  if (err instanceof multer.MulterError) {
+    res.status(400).json({
+      success: false,
+      error: {
+        code: "FILE_UPLOAD_ERROR",
+        message: err.message,
       },
     });
     return;

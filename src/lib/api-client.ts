@@ -43,3 +43,26 @@ export async function apiRequest<T>(
 
   return json.data as T;
 }
+
+export async function apiUpload<T>(
+  path: string,
+  formData: FormData
+): Promise<T> {
+  const response = await fetch(`/api${path}`, {
+    method: "POST",
+    credentials: "include",
+    body: formData,
+  });
+
+  const json = (await response.json().catch(() => null)) as ApiEnvelope<T> | null;
+
+  if (!response.ok || !json?.success) {
+    throw new ApiError(
+      json?.error?.message ?? `Upload failed with status ${response.status}`,
+      response.status,
+      json?.error?.code ?? "UPLOAD_ERROR"
+    );
+  }
+
+  return json.data as T;
+}

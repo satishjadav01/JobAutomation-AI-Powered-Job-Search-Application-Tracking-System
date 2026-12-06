@@ -19,6 +19,16 @@ export const createApplicationSchema = z.object({
   resumeId: optionalId,
   status: z.nativeEnum(ApplicationStatus).default(ApplicationStatus.PENDING),
   employerResponse: z.string().trim().max(300).optional(),
+  coverLetter: z.string().trim().max(15000).optional(),
+  screeningAnswers: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        question: z.string().min(1),
+        answer: z.string().min(1),
+      })
+    )
+    .optional(),
   notes: z.string().trim().max(4000).optional(),
   appliedAt: z.coerce.date().optional(),
 });

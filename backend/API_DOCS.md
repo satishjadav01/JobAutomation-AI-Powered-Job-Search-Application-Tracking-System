@@ -57,8 +57,21 @@ Error:
 - `GET /api/profile/settings` — Reads `AutomationSetting`.
 - `PUT /api/profile/settings` — Updates `AutomationSetting` flags and thresholds.
 
-### Jobs CRUD (Protected)
-- `GET /api/jobs?q=&workMode=REMOTE|HYBRID|ONSITE&status=NEW|SHORTLISTED|APPLIED|ARCHIVED&savedOnly=true|false&limit=50&offset=0`
+### AI Resume Analyzer & Job Matching (Protected)
+- `GET /api/resumes/status` — Returns configured backend AI provider status (`gemini`, `openai`, or `deterministic-fallback`).
+- `GET /api/resumes` — Lists user resumes along with extracted skills, experience, and saved `JobMatch` records.
+- `GET /api/resumes/:id` — Returns single resume with matched/recommended jobs.
+- `POST /api/resumes/upload` — Accepts `multipart/form-data` (`file`: `.pdf` or `.docx`, optional `title`, `isPrimary`), extracts text, identifies technical skills and years of experience, stores results in PostgreSQL, and runs initial job matching.
+- `POST /api/resumes/:id/match` — Compares resume skills & experience against user's jobs and saves `JobMatch` scores and `missingSkills` in PostgreSQL.
+- `POST /api/resumes/:id/generate-materials` — Body: `{ jobId }`. Generates personalized cover letter and answers to common application questions and stores them in `JobMatch`.
+- `PATCH /api/resumes/matches/:matchId` — Saves user edits to `coverLetter`, `commonAnswers`, or `notes`.
+- `DELETE /api/resumes/:id` — Deletes resume owned by user.
+
+### Jobs CRUD & Discovery (Protected)
+- `GET /api/jobs?q=&skills=React,Next.js&location=&maxExperience=&minSalary=&last24h=true|false&workMode=REMOTE|HYBRID|ONSITE&status=NEW|SHORTLISTED|APPLIED|ARCHIVED&savedOnly=true|false&limit=50&offset=0`
+- `GET /api/jobs/discovery/status` — Returns user preferences, latest `DiscoveryRun`, availability of all authorized sources (clearly flagging missing API keys), and BullMQ/Redis scheduler status.
+- `POST /api/jobs/discover` — Triggers manual discovery across authorized career pages (Lever, Greenhouse) and public APIs (Remotive, Arbeitnow, plus Adzuna/JSearch when keys exist), deduplicates, detects jobs posted within 24 hours, and stores results in PostgreSQL.
+- `POST /api/jobs/discovery/schedule` — Enables or disables the recurring BullMQ + Redis discovery job (`{ enabled, cron? }`). Returns `503 SCHEDULER_UNAVAILABLE` if Redis is offline.
 - `GET /api/jobs/:id` — Returns single job with `Company`, `JobMatch`, and `Application` records.
 - `POST /api/jobs` — Upserts `Company`, creates `Job`, optional `JobMatch`, and logs a `DISCOVERY` entry. Returns `201`.
 - `PATCH /api/jobs/:id` — Updates job fields, company, bookmark (`isSaved`), status, or `matchScore`.

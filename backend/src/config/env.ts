@@ -17,6 +17,15 @@ const envSchema = z.object({
     .min(16, "JWT_SECRET must be at least 16 characters long"),
   JWT_EXPIRES_IN: z.string().default("7d"),
   COOKIE_NAME: z.string().default("jobpilot_token"),
+  REDIS_URL: z.string().optional(),
+  ADZUNA_APP_ID: z.string().optional(),
+  ADZUNA_APP_KEY: z.string().optional(),
+  RAPIDAPI_KEY: z.string().optional(),
+  DISCOVERY_CRON: z.string().default("0 */6 * * *"),
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().default("gemini-2.5-flash"),
+  OPENAI_API_KEY: z.string().optional(),
+  OPENAI_MODEL: z.string().default("gpt-4o-mini"),
 });
 
 const parsed = envSchema.safeParse(process.env);

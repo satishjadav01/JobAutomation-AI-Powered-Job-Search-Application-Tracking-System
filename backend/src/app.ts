@@ -12,6 +12,7 @@ import { healthRouter } from "./routes/health.routes";
 import { jobsRouter } from "./routes/jobs.routes";
 import { notificationsRouter } from "./routes/notifications.routes";
 import { profileRouter } from "./routes/profile.routes";
+import { resumesRouter } from "./routes/resumes.routes";
 
 export function createApp() {
   const app = express();
@@ -29,6 +30,7 @@ export function createApp() {
   app.use("/api/health", healthRouter);
   app.use("/api/auth", authRouter);
   app.use("/api/profile", profileRouter);
+  app.use("/api/resumes", resumesRouter);
   app.use("/api/jobs", jobsRouter);
   app.use("/api/applications", applicationsRouter);
   app.use("/api/dashboard", dashboardRouter);

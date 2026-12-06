@@ -66,6 +66,7 @@ model User {
   emailMessages      EmailMessage[]
   notifications      Notification[]
   automationSettings AutomationSetting?
+  discoveryRuns      DiscoveryRun[]
 
   @@index([email])
 }
@@ -90,15 +91,23 @@ model UserProfile {
 }
 
 model Resume {
-  id        String   @id @default(cuid())
-  userId    String
-  title     String
-  fileName  String
-  fileUrl   String?
-  summary   String?
-  isPrimary Boolean  @default(false)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id              String    @id @default(cuid())
+  userId          String
+  title           String
+  fileName        String
+  fileType        String    @default("MANUAL")
+  fileSizeBytes   Int?
+  fileUrl         String?
+  summary         String?
+  extractedText   String?
+  extractedSkills String[]  @default([])
+  experienceYears Float?
+  experienceLabel String?
+  analysisMode    String?
+  analyzedAt      DateTime?
+  isPrimary       Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   jobMatches   JobMatch[]
@@ -136,33 +145,55 @@ model Company {
 }
 
 model Job {
-  id             String    @id @default(cuid())
-  userId         String
-  companyId      String
-  title          String
-  location       String
-  workMode       WorkMode  @default(REMOTE)
-  employmentType String    @default("Full-time")
-  salaryMin      Int?
-  salaryMax      Int?
-  salaryDisplay  String?
-  source         String    @default("Manual")
-  sourceUrl      String?
-  description    String?
-  status         JobStatus @default(NEW)
-  isSaved        Boolean   @default(false)
-  postedAt       DateTime  @default(now())
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  id                   String    @id @default(cuid())
+  userId               String
+  companyId            String
+  externalId           String?
+  title                String
+  location             String
+  workMode             WorkMode  @default(REMOTE)
+  employmentType       String    @default("Full-time")
+  experienceRequired   String?
+  experienceMinYears   Float?
+  salaryMin            Int?
+  salaryMax            Int?
+  salaryDisplay        String?
+  skills               String[]  @default([])
+  source               String    @default("Manual")
+  sourceUrl            String?
+  description          String?
+  status               JobStatus @default(NEW)
+  isSaved              Boolean   @default(false)
+  postedAt             DateTime  @default(now())
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   company      Company       @relation(fields: [companyId], references: [id], onDelete: Restrict)
   jobMatches   JobMatch[]
   applications Application[]
 
+  @@unique([userId, source, externalId])
   @@index([userId, status])
+  @@index([userId, postedAt])
   @@index([companyId])
   @@index([postedAt])
+}
+
+model DiscoveryRun {
+  id                String   @id @default(cuid())
+  userId            String
+  triggerType       String   @default("MANUAL")
+  totalFetched      Int      @default(0)
+  newJobsInserted   Int      @default(0)
+  duplicatesSkipped Int      @default(0)
+  last24HoursCount  Int      @default(0)
+  sourceStatuses    Json
+  createdAt         DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
 }
 
 model JobMatch {
@@ -173,6 +204,9 @@ model JobMatch {
   matchScore    Int
   matchedSkills String[] @default([])
   missingSkills String[] @default([])
+  coverLetter   String?
+  commonAnswers Json?
+  analysisMode  String?
   notes         String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
@@ -192,6 +226,8 @@ model Application {
   resumeId         String?
   status           ApplicationStatus @default(PENDING)
   employerResponse String?
+  coverLetter      String?
+  screeningAnswers Json?
   notes            String?
   appliedAt        DateTime          @default(now())
   createdAt        DateTime          @default(now())

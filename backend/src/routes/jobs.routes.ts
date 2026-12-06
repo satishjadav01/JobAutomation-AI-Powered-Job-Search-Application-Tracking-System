@@ -1,19 +1,213 @@
 import { Prisma } from "@prisma/client";
 import { Router } from "express";
 import { z } from "zod";
-import { NotFoundError } from "../lib/errors";
+import { env } from "../config/env";
+import { AppError, NotFoundError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
 import { validate } from "../middleware/validate";
 import {
+  getSchedulerStatus,
+  scheduleUserDiscovery,
+} from "../queues/job-discovery.queue";
+import {
   createJobSchema,
+  discoverJobsSchema,
   listJobsQuerySchema,
+  scheduleDiscoverySchema,
   updateJobSchema,
 } from "../schemas/job.schema";
+import { runJobDiscoveryForUser } from "../services/discovery/discovery.service";
+import {
+  DEFAULT_USER_PREFERENCES,
+  isPostedWithinLast24Hours,
+} from "../services/discovery/matcher";
+import type { SourceStatus } from "../services/discovery/sources";
 
 export const jobsRouter = Router();
 
 jobsRouter.use(requireAuth);
+
+function buildDefaultSourceStatuses(): SourceStatus[] {
+  return [
+    {
+      sourceId: "lever:meesho",
+      sourceName: "Meesho Careers (Lever)",
+      category: "company_career_page",
+      status: "available",
+      fetchedCount: 0,
+      relevantCount: 0,
+    },
+    {
+      sourceId: "lever:cred",
+      sourceName: "CRED Careers (Lever)",
+      category: "company_career_page",
+      status: "available",
+      fetchedCount: 0,
+      relevantCount: 0,
+    },
+    {
+      sourceId: "lever:fampay",
+      sourceName: "FamPay Careers (Lever)",
+      category: "company_career_page",
+      status: "available",
+      fetchedCount: 0,
+      relevantCount: 0,
+    },
+    {
+      sourceId: "greenhouse:razorpaysoftwareprivatelimited",
+      sourceName: "Razorpay Careers (Greenhouse)",
+      category: "company_career_page",
+      status: "available",
+      fetchedCount: 0,
+      relevantCount: 0,
+    },
+    {
+      sourceId: "remotive",
+      sourceName: "Remotive Public Jobs API",
+      category: "public_job_api",
+      status: "available",
+      fetchedCount: 0,
+      relevantCount: 0,
+    },
+    {
+      sourceId: "arbeitnow",
+      sourceName: "Arbeitnow Public Job Board API",
+      category: "public_job_api",
+      status: "available",
+      fetchedCount: 0,
+      relevantCount: 0,
+    },
+    {
+      sourceId: "adzuna-in",
+      sourceName: "Adzuna India Jobs API (Surat & India)",
+      category: "authorized_keyed_api",
+      status:
+        env.ADZUNA_APP_ID && env.ADZUNA_APP_KEY ? "available" : "unavailable",
+      fetchedCount: 0,
+      relevantCount: 0,
+      ...(env.ADZUNA_APP_ID && env.ADZUNA_APP_KEY
+        ? {}
+        : {
+            reason:
+              "Missing ADZUNA_APP_ID and ADZUNA_APP_KEY in backend/.env (no fake jobs generated).",
+          }),
+    },
+    {
+      sourceId: "jsearch-rapidapi",
+      sourceName: "JSearch Jobs API (RapidAPI)",
+      category: "authorized_keyed_api",
+      status: env.RAPIDAPI_KEY ? "available" : "unavailable",
+      fetchedCount: 0,
+      relevantCount: 0,
+      ...(env.RAPIDAPI_KEY
+        ? {}
+        : {
+            reason:
+              "Missing RAPIDAPI_KEY in backend/.env (no fake jobs generated).",
+          }),
+    },
+  ];
+}
+
+jobsRouter.get("/discovery/status", async (req, res, next) => {
+  try {
+    const userId = req.user!.id;
+    const [latestRun, schedulerStatus, last24HoursStoredCount] =
+      await Promise.all([
+        prisma.discoveryRun.findFirst({
+          where: { userId },
+          orderBy: { createdAt: "desc" },
+        }),
+        getSchedulerStatus(),
+        prisma.job.count({
+          where: {
+            userId,
+            postedAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+          },
+        }),
+      ]);
+
+    res.json({
+      success: true,
+      data: {
+        preferences: DEFAULT_USER_PREFERENCES,
+        scheduler: schedulerStatus,
+        last24HoursStoredCount,
+        latestRun,
+        sources: latestRun
+          ? (latestRun.sourceStatuses as unknown as SourceStatus[])
+          : buildDefaultSourceStatuses(),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+jobsRouter.post(
+  "/discover",
+  validate({ body: discoverJobsSchema.optional() }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const body =
+        (req.validated?.body as z.infer<typeof discoverJobsSchema> | undefined) ??
+        {};
+
+      const [summary, scheduler] = await Promise.all([
+        runJobDiscoveryForUser(userId, {
+          triggerType: "MANUAL",
+          customBoards: body.customBoards,
+        }),
+        getSchedulerStatus(),
+      ]);
+
+      res.json({
+        success: true,
+        data: {
+          ...summary,
+          scheduler,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+jobsRouter.post(
+  "/discovery/schedule",
+  validate({ body: scheduleDiscoverySchema }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { enabled, cron } = req.validated!.body as z.infer<
+        typeof scheduleDiscoverySchema
+      >;
+
+      const scheduler = await scheduleUserDiscovery(userId, enabled, cron);
+      if (!scheduler.available) {
+        throw new AppError(
+          scheduler.reason ?? "BullMQ scheduler requires an active Redis connection",
+          503,
+          "SCHEDULER_UNAVAILABLE",
+          { scheduler }
+        );
+      }
+
+      res.json({
+        success: true,
+        data: {
+          enabled,
+          scheduler,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 jobsRouter.get(
   "/",
@@ -21,27 +215,95 @@ jobsRouter.get(
   async (req, res, next) => {
     try {
       const userId = req.user!.id;
-      const { q, workMode, status, savedOnly, limit, offset } = req.validated!
-        .query as z.infer<typeof listJobsQuerySchema>;
+      const {
+        q,
+        skills,
+        location,
+        maxExperience,
+        minSalary,
+        last24h,
+        workMode,
+        status,
+        savedOnly,
+        limit,
+        offset,
+      } = req.validated!.query as z.infer<typeof listJobsQuerySchema>;
+
+      const andConditions: Prisma.JobWhereInput[] = [];
+
+      if (q) {
+        andConditions.push({
+          OR: [
+            { title: { contains: q, mode: "insensitive" } },
+            { location: { contains: q, mode: "insensitive" } },
+            { source: { contains: q, mode: "insensitive" } },
+            { description: { contains: q, mode: "insensitive" } },
+            { company: { name: { contains: q, mode: "insensitive" } } },
+          ],
+        });
+      }
+
+      if (skills && skills.length > 0) {
+        andConditions.push({
+          OR: skills.map((skill) => ({
+            OR: [
+              { skills: { has: skill } },
+              { title: { contains: skill, mode: "insensitive" } },
+              { description: { contains: skill, mode: "insensitive" } },
+            ],
+          })),
+        });
+      }
+
+      if (location) {
+        const locLower = location.toLowerCase();
+        if (locLower === "remote india" || locLower === "remote") {
+          andConditions.push({
+            OR: [
+              { workMode: "REMOTE" },
+              { location: { contains: "remote", mode: "insensitive" } },
+            ],
+          });
+        } else {
+          andConditions.push({
+            location: { contains: location, mode: "insensitive" },
+          });
+        }
+      }
+
+      if (maxExperience !== undefined) {
+        andConditions.push({
+          OR: [
+            { experienceMinYears: null },
+            { experienceMinYears: { lte: maxExperience } },
+          ],
+        });
+      }
+
+      if (minSalary !== undefined) {
+        andConditions.push({
+          OR: [
+            { salaryMax: { gte: minSalary } },
+            { salaryMin: { gte: minSalary } },
+          ],
+        });
+      }
+
+      if (last24h) {
+        andConditions.push({
+          postedAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+        });
+      }
 
       const where: Prisma.JobWhereInput = {
         userId,
         ...(workMode ? { workMode } : {}),
         ...(status ? { status } : {}),
         ...(savedOnly ? { isSaved: true } : {}),
-        ...(q
-          ? {
-              OR: [
-                { title: { contains: q, mode: "insensitive" } },
-                { location: { contains: q, mode: "insensitive" } },
-                { source: { contains: q, mode: "insensitive" } },
-                { company: { name: { contains: q, mode: "insensitive" } } },
-              ],
-            }
-          : {}),
+        ...(andConditions.length > 0 ? { AND: andConditions } : {}),
       };
 
-      const [items, total] = await Promise.all([
+      const [rawItems, total, last24HoursCount] = await Promise.all([
         prisma.job.findMany({
           where,
           include: {
@@ -50,19 +312,36 @@ jobsRouter.get(
               where: { userId },
               take: 1,
             },
+            applications: {
+              where: { userId },
+              select: { id: true, status: true },
+              take: 1,
+            },
           },
           orderBy: { postedAt: "desc" },
           take: limit,
           skip: offset,
         }),
         prisma.job.count({ where }),
+        prisma.job.count({
+          where: {
+            userId,
+            postedAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+          },
+        }),
       ]);
+
+      const items = rawItems.map((job) => ({
+        ...job,
+        postedWithin24h: isPostedWithinLast24Hours(job.postedAt),
+      }));
 
       res.json({
         success: true,
         data: {
           items,
           total,
+          last24HoursCount,
           limit,
           offset,
         },
@@ -94,7 +373,13 @@ jobsRouter.get(
         throw new NotFoundError("Job not found");
       }
 
-      res.json({ success: true, data: job });
+      res.json({
+        success: true,
+        data: {
+          ...job,
+          postedWithin24h: isPostedWithinLast24Hours(job.postedAt),
+        },
+      });
     } catch (err) {
       next(err);
     }
@@ -169,11 +454,17 @@ jobsRouter.post(
           include: {
             company: true,
             jobMatches: { where: { userId }, take: 1 },
+            applications: { where: { userId }, select: { id: true, status: true }, take: 1 },
           },
         });
       });
 
-      res.status(201).json({ success: true, data: job });
+      res.status(201).json({
+        success: true,
+        data: job
+          ? { ...job, postedWithin24h: isPostedWithinLast24Hours(job.postedAt) }
+          : null,
+      });
     } catch (err) {
       next(err);
     }
@@ -238,11 +529,20 @@ jobsRouter.patch(
           include: {
             company: true,
             jobMatches: { where: { userId }, take: 1 },
+            applications: { where: { userId }, select: { id: true, status: true }, take: 1 },
           },
         });
       });
 
-      res.json({ success: true, data: updated });
+      res.json({
+        success: true,
+        data: updated
+          ? {
+              ...updated,
+              postedWithin24h: isPostedWithinLast24Hours(updated.postedAt),
+            }
+          : null,
+      });
     } catch (err) {
       next(err);
     }

@@ -22,13 +22,13 @@ async function proxyRequest(
   if (authorization) headers.set("authorization", authorization);
 
   const hasBody = !["GET", "HEAD"].includes(request.method);
-  const body = hasBody ? await request.text() : undefined;
+  const body = hasBody ? await request.arrayBuffer() : undefined;
 
   try {
     const upstream = await fetch(targetUrl, {
       method: request.method,
       headers,
-      body,
+      body: body && body.byteLength > 0 ? body : undefined,
       cache: "no-store",
     });
 

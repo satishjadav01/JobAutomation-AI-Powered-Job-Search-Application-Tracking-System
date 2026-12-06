@@ -189,6 +189,9 @@ applicationsRouter.post(
             resumeId: body.resumeId,
             status: body.status,
             employerResponse: body.employerResponse,
+            coverLetter: body.coverLetter,
+            screeningAnswers:
+              body.screeningAnswers as unknown as Prisma.InputJsonValue,
             notes: body.notes,
             appliedAt: body.appliedAt ?? new Date(),
           },
