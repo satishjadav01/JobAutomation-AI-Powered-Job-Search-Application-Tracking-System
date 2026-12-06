@@ -15,6 +15,7 @@ import {
 } from "../src/lib/timezone";
 import {
   buildSchedulerId,
+  executeHourlyAutomationCycle,
   reconcileBullMqSchedulers,
   type SchedulerQueueAdapter,
 } from "../src/queues/job-discovery.queue";
@@ -356,5 +357,112 @@ test("Hourly cron 0 * * * *, idempotent BullMQ scheduling, auto-queueing, recrui
     assert.equal(auto.applicationsSubmittedToday, 1);
     assert.equal(auto.recruiterEmailsSentToday, 1);
     assert.equal(auto.failedTasks, 0);
+
+    // #3: Verify PostgreSQL fileBytes persistence & /resumes/:id/download works without local disk file
+    const storedPdfBytes = Buffer.from("%PDF-1.4\n%PersistentDbResume\n");
+    const dbResume = await prisma.resume.findFirst({ where: { userId } });
+    assert.ok(dbResume);
+    await prisma.resume.update({
+      where: { id: dbResume.id },
+      data: {
+        fileBytes: storedPdfBytes,
+        storagePath: null,
+      },
+    });
+
+    const resumesListRes = await request<{
+      items: Record<string, unknown>[];
+    }>("/resumes");
+    assert.equal(resumesListRes.status, 200);
+    assert.equal("fileBytes" in resumesListRes.body.data!.items[0], false);
+
+    const downloadRes = await fetch(
+      `${baseUrl}/resumes/${dbResume.id}/download`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    assert.equal(downloadRes.status, 200);
+    assert.equal(downloadRes.headers.get("content-type"), "application/pdf");
+    const downloadedBuf = Buffer.from(await downloadRes.arrayBuffer());
+    assert.equal(downloadedBuf.toString(), storedPdfBytes.toString());
+
+    // #2: Manual recruiter email + Send with Resume on PortalOnly Corp
+    assert.ok(portalApp);
+    const draftRes = await request<{
+      outreachSubject: string;
+      outreachBody: string;
+    }>(`/applications/${portalApp.id}/draft-email`, { method: "POST" });
+    assert.equal(draftRes.status, 200);
+    assert.ok(draftRes.body.data!.outreachSubject.includes("MERN Stack Developer"));
+
+    const sendManualRes = await request<{
+      sent: boolean;
+      attachedResume: string | null;
+      application: { status: string; submissionConfirmed: boolean; recruiterEmail: string };
+    }>(`/applications/${portalApp.id}/send-email`, {
+      method: "POST",
+      body: JSON.stringify({
+        recruiterEmail: "hr@portalonly.com",
+        subject: draftRes.body.data!.outreachSubject,
+        body: draftRes.body.data!.outreachBody,
+        resumeId: dbResume.id,
+      }),
+    });
+    assert.equal(sendManualRes.status, 200);
+    assert.equal(sendManualRes.body.data?.sent, true);
+    assert.equal(sendManualRes.body.data?.attachedResume, "Satish_MERN_Resume.pdf");
+    assert.equal(sendManualRes.body.data?.application.status, "APPLIED");
+    assert.equal(sendManualRes.body.data?.application.submissionConfirmed, true);
+    assert.equal(sentEmails.length, 2);
+    assert.equal(
+      sentEmails[1].attachments?.[0].content.toString(),
+      storedPdfBytes.toString()
+    );
+
+    // Duplicate manual outreach email must be blocked (409)
+    const dupManualRes = await request(`/applications/${portalApp.id}/send-email`, {
+      method: "POST",
+      body: JSON.stringify({
+        recruiterEmail: "hr@portalonly.com",
+        subject: "Duplicate ping",
+        body: "Should be rejected as duplicate outreach.",
+      }),
+    });
+    assert.equal(dupManualRes.status, 409);
+
+    // #1: Hourly background cycle automatically syncs Gmail inbox and updates matched status
+    setAppPasswordTransportForTests({
+      async verifyCredentials() {},
+      async fetchRecentInboxMessages() {
+        return [
+          {
+            externalMessageId: `<interview-portal-${Date.now()}@portalonly.com>`,
+            threadId: "<portal-thread-1@portalonly.com>",
+            sender: "hr@portalonly.com",
+            recipient: "satish.tester@gmail.com",
+            subject: "Interview Invitation: MERN Stack Developer at PortalOnly Corp",
+            bodyPreview:
+              "Hi Satish, we loved your resume! Please share your availability to schedule an interview for MERN Stack Developer at PortalOnly Corp.",
+            receivedAt: new Date(),
+          },
+        ];
+      },
+      async sendReply(params) {
+        sentEmails.push(params);
+        return { messageId: `<outreach-${sentEmails.length}@gmail.com>` };
+      },
+    });
+
+    const cycleRes = await executeHourlyAutomationCycle(userId, "SCHEDULED", {
+      sourceResultsOverride: mockFeed,
+    });
+    assert.equal(cycleRes.gmailSync?.syncedCount, 1);
+    assert.equal(cycleRes.gmailSync?.autoUpdatedApplications, 1);
+
+    const portalAfterSync = await prisma.application.findUnique({
+      where: { id: portalApp.id },
+    });
+    assert.equal(portalAfterSync?.status, "INTERVIEW");
   });
 });

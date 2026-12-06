@@ -10,12 +10,15 @@ import {
   dailyReportQuerySchema,
   listApplicationsQuerySchema,
   prepareApplicationSchema,
+  sendApplicationEmailSchema,
   submitApplicationSchema,
   updateApplicationSchema,
 } from "../schemas/application.schema";
 import {
   approveApplication,
+  draftApplicationOutreachEmail,
   prepareApplication,
+  sendApplicationOutreachEmail,
   submitApplication,
 } from "../services/applications/submission.service";
 
@@ -443,6 +446,40 @@ applicationsRouter.post(
   }
 );
 
+applicationsRouter.post(
+  "/:id/draft-email",
+  validate({ params: z.object({ id: z.string().min(1) }) }),
+  async (req, res, next) => {
+    try {
+      const { id } = req.validated!.params as { id: string };
+      const updated = await draftApplicationOutreachEmail(req.user!.id, id);
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+applicationsRouter.post(
+  "/:id/send-email",
+  validate({
+    params: z.object({ id: z.string().min(1) }),
+    body: sendApplicationEmailSchema,
+  }),
+  async (req, res, next) => {
+    try {
+      const { id } = req.validated!.params as { id: string };
+      const body = req.validated!.body as z.infer<
+        typeof sendApplicationEmailSchema
+      >;
+      const result = await sendApplicationOutreachEmail(req.user!.id, id, body);
+      res.json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 applicationsRouter.patch(
   "/:id",
   validate({
@@ -489,6 +526,15 @@ applicationsRouter.patch(
           where: { id },
           data: {
             ...(body.resumeId !== undefined ? { resumeId: body.resumeId } : {}),
+            ...(body.recruiterEmail !== undefined
+              ? { recruiterEmail: body.recruiterEmail }
+              : {}),
+            ...(body.outreachSubject !== undefined
+              ? { outreachSubject: body.outreachSubject }
+              : {}),
+            ...(body.outreachBody !== undefined
+              ? { outreachBody: body.outreachBody }
+              : {}),
             ...(body.status !== undefined ? { status: body.status } : {}),
             ...(body.employerResponse !== undefined
               ? { employerResponse: body.employerResponse }

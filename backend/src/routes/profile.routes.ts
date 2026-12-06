@@ -32,6 +32,7 @@ profileRouter.get("/", async (req, res, next) => {
         }),
         prisma.resume.findMany({
           where: { userId },
+          omit: { fileBytes: true },
           orderBy: [{ isPrimary: "desc" }, { createdAt: "desc" }],
         }),
         prisma.automationSetting.findUnique({ where: { userId } }),
@@ -156,6 +157,7 @@ profileRouter.get("/resumes", async (req, res, next) => {
   try {
     const resumes = await prisma.resume.findMany({
       where: { userId: req.user!.id },
+      omit: { fileBytes: true },
       orderBy: [{ isPrimary: "desc" }, { createdAt: "desc" }],
     });
     res.json({ success: true, data: resumes });

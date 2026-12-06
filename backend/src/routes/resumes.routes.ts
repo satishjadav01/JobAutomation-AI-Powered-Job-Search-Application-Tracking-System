@@ -18,6 +18,7 @@ import {
   detectResumeFileType,
   extractResumeText,
 } from "../services/ai/resume-extractor";
+import { resolveResumeAttachment } from "../services/ai/resume-attachment";
 
 export const resumesRouter = Router();
 
@@ -151,6 +152,7 @@ resumesRouter.get("/", async (req, res, next) => {
     const userId = req.user!.id;
     const resumes = await prisma.resume.findMany({
       where: { userId },
+      omit: { fileBytes: true },
       include: {
         jobMatches: {
           where: { userId },
@@ -194,6 +196,7 @@ resumesRouter.get(
 
       const resume = await prisma.resume.findFirst({
         where: { id, userId },
+        omit: { fileBytes: true },
         include: {
           jobMatches: {
             where: { userId },
@@ -222,6 +225,51 @@ resumesRouter.get(
         success: true,
         data: resume,
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+resumesRouter.get(
+  "/:id/download",
+  validate({ params: z.object({ id: z.string().min(1) }) }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { id } = req.validated!.params as { id: string };
+
+      const resume = await prisma.resume.findFirst({
+        where: { id, userId },
+        select: {
+          id: true,
+          fileName: true,
+          fileType: true,
+          fileBytes: true,
+          storagePath: true,
+        },
+      });
+      if (!resume) {
+        throw new NotFoundError("Resume not found");
+      }
+
+      const attachment = await resolveResumeAttachment(resume);
+      if (!attachment) {
+        throw new NotFoundError(
+          "Resume binary file is unavailable. Re-upload the PDF or DOCX file to persist it."
+        );
+      }
+
+      const safeFileName = attachment.filename.replace(/["\r\n]/g, "_");
+      res.setHeader(
+        "Content-Type",
+        attachment.contentType ?? "application/octet-stream"
+      );
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${safeFileName}"`
+      );
+      res.send(attachment.content);
     } catch (err) {
       next(err);
     }
@@ -282,6 +330,7 @@ resumesRouter.post(
             fileType,
             fileSizeBytes: file.size,
             storagePath: storedPath,
+            fileBytes: Uint8Array.from(file.buffer),
             summary: analysis.summary,
             extractedText,
             extractedSkills: analysis.extractedSkills,
@@ -291,6 +340,7 @@ resumesRouter.post(
             analyzedAt: new Date(),
             isPrimary,
           },
+          omit: { fileBytes: true },
         });
 
         for (const skillName of analysis.extractedSkills) {

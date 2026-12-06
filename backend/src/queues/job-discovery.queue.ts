@@ -7,7 +7,11 @@ import {
   getNextCronDate,
   normalizeTimezone,
 } from "../lib/timezone";
-import { runJobDiscoveryForUser } from "../services/discovery/discovery.service";
+import {
+  runJobDiscoveryForUser,
+  type DiscoveryOptions,
+} from "../services/discovery/discovery.service";
+import { syncGmailMessages } from "../services/gmail/gmail.service";
 
 export interface SchedulerStatus {
   available: boolean;
@@ -65,6 +69,54 @@ let discoveryWorker: Worker<DiscoveryJobPayload> | null = null;
 
 export function buildSchedulerId(userId: string): string {
   return `user-discovery-${userId}`;
+}
+
+export async function executeHourlyAutomationCycle(
+  userId: string,
+  triggerType: "MANUAL" | "SCHEDULED" = "SCHEDULED",
+  discoveryOptions?: Omit<DiscoveryOptions, "triggerType">
+) {
+  const discoverySummary = await runJobDiscoveryForUser(userId, {
+    ...discoveryOptions,
+    triggerType,
+  });
+
+  const gmailConnection = await prisma.gmailConnection.findUnique({
+    where: { userId },
+    select: { id: true },
+  });
+
+  let gmailSync: {
+    syncedCount: number;
+    skippedDuplicates: number;
+    autoUpdatedApplications: number;
+  } | null = null;
+
+  if (gmailConnection) {
+    try {
+      const result = await syncGmailMessages(userId, 50, "ALL_MAIL");
+      gmailSync = {
+        syncedCount: result.syncedCount,
+        skippedDuplicates: result.skippedDuplicates,
+        autoUpdatedApplications: result.autoUpdatedApplications,
+      };
+    } catch (err) {
+      await prisma.applicationLog
+        .create({
+          data: {
+            userId,
+            category: "SYSTEM",
+            title: "Hourly Gmail inbox sync skipped due to error",
+            description:
+              err instanceof Error ? err.message.slice(0, 400) : String(err),
+            status: "ATTENTION",
+          },
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  return { discoverySummary, gmailSync };
 }
 
 /**
@@ -258,9 +310,10 @@ export async function initializeDiscoveryScheduler(options?: {
     discoveryWorker = new Worker<DiscoveryJobPayload>(
       QUEUE_NAME,
       async (job: BullJob<DiscoveryJobPayload>) => {
-        await runJobDiscoveryForUser(job.data.userId, {
-          triggerType: job.data.triggerType,
-        });
+        await executeHourlyAutomationCycle(
+          job.data.userId,
+          job.data.triggerType
+        );
       },
       {
         connection: redisClient.duplicate(),

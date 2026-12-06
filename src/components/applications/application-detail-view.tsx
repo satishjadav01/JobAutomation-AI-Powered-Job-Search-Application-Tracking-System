@@ -7,11 +7,15 @@ import {
   ArrowLeft,
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
   Loader2,
+  Mail,
+  Paperclip,
   Save,
   Send,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 import {
   ALL_APPLICATION_STATUSES,
@@ -32,6 +36,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError, apiRequest } from "@/lib/api-client";
 
@@ -55,6 +60,9 @@ interface ApplicationDetail {
   companyName?: string | null;
   jobTitle?: string | null;
   jobUrl?: string | null;
+  recruiterEmail?: string | null;
+  outreachSubject?: string | null;
+  outreachBody?: string | null;
   status: BackendApplicationStatus;
   employerResponse?: string | null;
   coverLetter?: string | null;
@@ -73,10 +81,19 @@ interface ApplicationDetail {
     workMode: string;
     salaryDisplay?: string | null;
     sourceUrl?: string | null;
+    recruiterEmail?: string | null;
     company: { name: string };
   };
   resume?: { id: string; title: string; fileName: string } | null;
   logs: ApplicationLogItem[];
+}
+
+interface ResumeChoice {
+  id: string;
+  title: string;
+  fileName: string;
+  fileType: string;
+  isPrimary: boolean;
 }
 
 export function ApplicationDetailView({ id }: { id: string }) {
@@ -92,6 +109,14 @@ export function ApplicationDetailView({ id }: { id: string }) {
   const [status, setStatus] =
     React.useState<BackendApplicationStatus>("PENDING_APPROVAL");
 
+  const [resumes, setResumes] = React.useState<ResumeChoice[]>([]);
+  const [selectedResumeId, setSelectedResumeId] = React.useState("");
+  const [recruiterEmail, setRecruiterEmail] = React.useState("");
+  const [outreachSubject, setOutreachSubject] = React.useState("");
+  const [outreachBody, setOutreachBody] = React.useState("");
+  const [draftingEmail, setDraftingEmail] = React.useState(false);
+  const [sendingEmail, setSendingEmail] = React.useState(false);
+
   const [banner, setBanner] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -100,14 +125,29 @@ export function ApplicationDetailView({ id }: { id: string }) {
     setLoading(true);
     setError(null);
     try {
-      const data = await apiRequest<ApplicationDetail>(`/applications/${id}`);
+      const [data, resumeList] = await Promise.all([
+        apiRequest<ApplicationDetail>(`/applications/${id}`),
+        apiRequest<ResumeChoice[]>("/profile/resumes").catch(() => []),
+      ]);
       setApp(data);
+      setResumes(resumeList);
       setCoverLetter(data.coverLetter ?? "");
       setAnswers(
         Array.isArray(data.screeningAnswers) ? data.screeningAnswers : []
       );
       setNotes(data.notes ?? "");
       setStatus(data.status);
+      setRecruiterEmail(
+        data.recruiterEmail ?? data.job.recruiterEmail ?? ""
+      );
+      setOutreachSubject(data.outreachSubject ?? "");
+      setOutreachBody(data.outreachBody ?? "");
+      const defaultResumeId =
+        data.resume?.id ??
+        resumeList.find((r) => r.isPrimary)?.id ??
+        resumeList[0]?.id ??
+        "";
+      setSelectedResumeId(defaultResumeId);
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -131,6 +171,10 @@ export function ApplicationDetailView({ id }: { id: string }) {
       await apiRequest(`/applications/${id}`, {
         method: "PATCH",
         body: JSON.stringify({
+          resumeId: selectedResumeId || null,
+          recruiterEmail: recruiterEmail.trim() || null,
+          outreachSubject: outreachSubject.trim() || null,
+          outreachBody: outreachBody.trim() || null,
           coverLetter: coverLetter || null,
           screeningAnswers: answers,
           notes: notes || null,
@@ -196,6 +240,65 @@ export function ApplicationDetailView({ id }: { id: string }) {
       );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleDraftOutreach = async () => {
+    setDraftingEmail(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const updated = await apiRequest<ApplicationDetail>(
+        `/applications/${id}/draft-email`,
+        { method: "POST" }
+      );
+      setOutreachSubject(updated.outreachSubject ?? "");
+      setOutreachBody(updated.outreachBody ?? "");
+      if (updated.recruiterEmail && !recruiterEmail) {
+        setRecruiterEmail(updated.recruiterEmail);
+      }
+      setBanner("Generated tailored recruiter email subject & pitch.");
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to generate recruiter email."
+      );
+    } finally {
+      setDraftingEmail(false);
+    }
+  };
+
+  const handleSendWithResume = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSendingEmail(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await apiRequest<{
+        sent: boolean;
+        attachedResume: string | null;
+      }>(`/applications/${id}/send-email`, {
+        method: "POST",
+        body: JSON.stringify({
+          recruiterEmail: recruiterEmail.trim(),
+          subject: outreachSubject.trim(),
+          body: outreachBody.trim(),
+          resumeId: selectedResumeId || undefined,
+        }),
+      });
+      setBanner(
+        `Sent recruiter email to ${recruiterEmail.trim()}${res.attachedResume ? ` with ${res.attachedResume} attached` : ""} and marked as Applied.`
+      );
+      await loadDetail();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to send recruiter email."
+      );
+    } finally {
+      setSendingEmail(false);
     }
   };
 
@@ -366,6 +469,144 @@ export function ApplicationDetailView({ id }: { id: string }) {
             </p>
           )}
         </CardContent>
+      </Card>
+
+      {/* Manual Recruiter Email & Resume Attachment Outreach */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Mail className="h-4 w-4 text-primary" />
+                Direct Recruiter Email (With Attached Resume)
+              </CardTitle>
+              <CardDescription>
+                Enter an HR or recruiter email address to send a tailored pitch with your stored PDF/DOCX resume attached via connected Gmail.
+              </CardDescription>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={draftingEmail}
+              onClick={() => void handleDraftOutreach()}
+            >
+              {draftingEmail ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              {outreachSubject ? "Regenerate HR Email" : "Generate HR Email"}
+            </Button>
+          </div>
+        </CardHeader>
+        <form onSubmit={(e) => void handleSendWithResume(e)}>
+          <CardContent className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="recruiter-email-input">
+                  Recruiter / HR Email
+                </Label>
+                <Input
+                  id="recruiter-email-input"
+                  type="email"
+                  required
+                  placeholder="hr@company.com"
+                  value={recruiterEmail}
+                  onChange={(e) => setRecruiterEmail(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="outreach-resume-select">
+                    Resume Attachment
+                  </Label>
+                  {selectedResumeId ? (
+                    <a
+                      href={`/api/resumes/${selectedResumeId}/download`}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                    >
+                      <Download className="h-3 w-3" />
+                      Download stored file
+                    </a>
+                  ) : null}
+                </div>
+                <select
+                  id="outreach-resume-select"
+                  value={selectedResumeId}
+                  onChange={(e) => setSelectedResumeId(e.target.value)}
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                >
+                  {resumes.length === 0 ? (
+                    <option value="">No uploaded resumes yet</option>
+                  ) : (
+                    resumes.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.fileName}
+                        {r.isPrimary ? " (Primary)" : ""}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="outreach-subject-input">Email Subject</Label>
+              <Input
+                id="outreach-subject-input"
+                required
+                placeholder={`Application for ${title} — ${user?.fullName ?? "Candidate"}`}
+                value={outreachSubject}
+                onChange={(e) => setOutreachSubject(e.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="outreach-body-input">Recruiter Email Body</Label>
+              <textarea
+                id="outreach-body-input"
+                rows={7}
+                required
+                placeholder="Click 'Generate HR Email' or write a personalized message to the hiring team..."
+                value={outreachBody}
+                onChange={(e) => setOutreachBody(e.target.value)}
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed"
+              />
+            </div>
+          </CardContent>
+          <CardFooter className="flex flex-wrap items-center justify-between gap-2 border-t pt-4">
+            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Paperclip className="h-3.5 w-3.5" />
+              {selectedResumeId
+                ? `Will attach ${resumes.find((r) => r.id === selectedResumeId)?.fileName ?? app.resume?.fileName ?? "resume"}`
+                : "Upload a PDF/DOCX on /resume to attach it"}
+            </span>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={
+                sendingEmail ||
+                !recruiterEmail.trim() ||
+                !outreachSubject.trim() ||
+                !outreachBody.trim()
+              }
+            >
+              {sendingEmail ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Sending Email...
+                </>
+              ) : (
+                <>
+                  <Send className="h-3.5 w-3.5" />
+                  Send Email with Resume & Mark Applied
+                </>
+              )}
+            </Button>
+          </CardFooter>
+        </form>
       </Card>
 
       <div className="grid gap-6 lg:grid-cols-12">

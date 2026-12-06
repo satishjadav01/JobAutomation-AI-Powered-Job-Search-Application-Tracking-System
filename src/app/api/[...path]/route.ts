@@ -38,6 +38,11 @@ async function proxyRequest(
       responseHeaders.set("content-type", upstreamContentType);
     }
 
+    const upstreamDisposition = upstream.headers.get("content-disposition");
+    if (upstreamDisposition) {
+      responseHeaders.set("content-disposition", upstreamDisposition);
+    }
+
     const getSetCookie = (
       upstream.headers as Headers & { getSetCookie?: () => string[] }
     ).getSetCookie;
@@ -52,7 +57,7 @@ async function proxyRequest(
       }
     }
 
-    const payload = await upstream.text();
+    const payload = await upstream.arrayBuffer();
     return new NextResponse(payload, {
       status: upstream.status,
       headers: responseHeaders,

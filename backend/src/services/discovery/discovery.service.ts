@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import { ApplicationStatus, Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { prisma } from "../../lib/prisma";
@@ -10,9 +9,9 @@ import {
   generateCoverLetterAndAnswers,
   generateRecruiterOutreachEmail,
 } from "../ai/ai-provider";
+import { resolveResumeAttachment } from "../ai/resume-attachment";
 import { findDuplicateApplication } from "../applications/submission.service";
 import { sendAuthorizedRecruiterEmail } from "../gmail/gmail.service";
-import type { EmailAttachmentPayload } from "../gmail/imap-smtp";
 import {
   DEFAULT_USER_PREFERENCES,
   extractPublicRecruiterEmail,
@@ -95,32 +94,6 @@ async function getUserPreferences(
   };
 }
 
-async function loadResumeAttachment(
-  resume: {
-    fileName: string;
-    fileType: string;
-    storagePath: string | null;
-  } | null
-): Promise<EmailAttachmentPayload | undefined> {
-  if (!resume?.storagePath) return undefined;
-  try {
-    const content = await fs.readFile(resume.storagePath);
-    const contentType =
-      resume.fileType === "PDF"
-        ? "application/pdf"
-        : resume.fileType === "DOCX"
-          ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-          : "application/octet-stream";
-    return {
-      filename: resume.fileName,
-      content,
-      contentType,
-    };
-  } catch {
-    return undefined;
-  }
-}
-
 export async function runJobDiscoveryForUser(
   userId: string,
   options: DiscoveryOptions = {}
@@ -140,6 +113,7 @@ export async function runJobDiscoveryForUser(
         fileName: true,
         fileType: true,
         storagePath: true,
+        fileBytes: true,
         extractedText: true,
         summary: true,
         extractedSkills: true,
@@ -344,7 +318,7 @@ export async function runJobDiscoveryForUser(
     });
 
     let remainingQuota = Math.max(0, dailyLimit - todayActionsCount);
-    const resumeAttachment = await loadResumeAttachment(primaryResume);
+    const resumeAttachment = await resolveResumeAttachment(primaryResume);
 
     const eligible = insertedCandidates
       .filter((c) => c.matchScore >= minMatchScore)
@@ -406,6 +380,9 @@ export async function runJobDiscoveryForUser(
             companyName: item.companyName,
             jobTitle: item.title,
             jobUrl: item.sourceUrl,
+            recruiterEmail: item.recruiterEmail,
+            outreachSubject: outreach.subject,
+            outreachBody: outreach.body,
             status: initialStatus,
             employerResponse: requireApproval
               ? `Queued (${item.matchScore}% match) — awaiting approval${item.recruiterEmail ? ` (HR: ${item.recruiterEmail})` : ""}`

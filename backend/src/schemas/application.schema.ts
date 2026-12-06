@@ -72,11 +72,32 @@ export const updateApplicationSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => (v === "" ? null : v)),
+  recruiterEmail: z
+    .string()
+    .trim()
+    .nullable()
+    .optional()
+    .transform((v) => (v === "" ? null : v))
+    .refine((v) => v == null || z.string().email().safeParse(v).success, {
+      message: "Must be a valid email address",
+    }),
+  outreachSubject: z.string().trim().max(180).nullable().optional(),
+  outreachBody: z.string().trim().max(10000).nullable().optional(),
   status: z.nativeEnum(ApplicationStatus).optional(),
   employerResponse: z.string().trim().max(300).nullable().optional(),
   coverLetter: z.string().trim().max(15000).nullable().optional(),
   screeningAnswers: z.array(screeningAnswerSchema).optional(),
   notes: z.string().trim().max(4000).nullable().optional(),
+});
+
+export const sendApplicationEmailSchema = z.object({
+  recruiterEmail: z
+    .string()
+    .trim()
+    .email("Enter a valid recruiter email address"),
+  subject: z.string().trim().min(3, "Email subject is required").max(180),
+  body: z.string().trim().min(10, "Email body is required").max(10000),
+  resumeId: optionalId,
 });
 
 export const submitApplicationSchema = z.object({

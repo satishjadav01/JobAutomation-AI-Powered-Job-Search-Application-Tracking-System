@@ -113,6 +113,7 @@ model Resume {
   fileSizeBytes   Int?
   fileUrl         String?
   storagePath     String?
+  fileBytes       Bytes?
   summary         String?
   extractedText   String?
   extractedSkills String[]  @default([])
@@ -247,6 +248,9 @@ model Application {
   companyName           String?
   jobTitle              String?
   jobUrl                String?
+  recruiterEmail        String?
+  outreachSubject       String?
+  outreachBody          String?
   status                ApplicationStatus @default(PENDING_APPROVAL)
   employerResponse      String?
   coverLetter           String?

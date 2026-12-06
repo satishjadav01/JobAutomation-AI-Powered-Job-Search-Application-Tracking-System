@@ -3,8 +3,11 @@ import { AppError, BadRequestError, NotFoundError } from "../../lib/errors";
 import { prisma } from "../../lib/prisma";
 import {
   generateCoverLetterAndAnswers,
+  generateRecruiterOutreachEmail,
   type CommonQuestionAnswer,
 } from "../ai/ai-provider";
+import { loadUserResumeAttachment } from "../ai/resume-attachment";
+import { sendAuthorizedRecruiterEmail } from "../gmail/gmail.service";
 
 export type SubmissionChannel =
   | "AUTHORIZED_API"
@@ -189,6 +192,17 @@ export async function prepareApplication(
         : generated.commonAnswers;
   }
 
+  const outreachDraft = await generateRecruiterOutreachEmail({
+    candidateName: user?.fullName ?? "Candidate",
+    resumeSkills: resume?.extractedSkills ?? job.skills,
+    experienceLabel: resume?.experienceLabel ?? "1.5+ years",
+    jobTitle: job.title,
+    companyName: job.company.name,
+    jobLocation: job.location,
+    matchedSkills: existingMatch?.matchedSkills ?? job.skills,
+    hasAttachment: Boolean(resume),
+  });
+
   const requireApproval = settings?.requireApprovalBeforeApply ?? true;
   const initialStatus: ApplicationStatus =
     params.requestedStatus ??
@@ -207,6 +221,9 @@ export async function prepareApplication(
         companyName: job.company.name,
         jobTitle: job.title,
         jobUrl: job.sourceUrl,
+        recruiterEmail: job.recruiterEmail,
+        outreachSubject: outreachDraft.subject,
+        outreachBody: outreachDraft.body,
         status: initialStatus,
         employerResponse:
           params.employerResponse ??
@@ -771,4 +788,191 @@ export async function submitApplication(
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function draftApplicationOutreachEmail(
+  userId: string,
+  applicationId: string
+) {
+  const existing = await prisma.application.findFirst({
+    where: { id: applicationId, userId },
+    include: {
+      job: {
+        include: {
+          company: true,
+          jobMatches: { where: { userId }, take: 1 },
+        },
+      },
+      resume: {
+        select: {
+          id: true,
+          fileName: true,
+          extractedSkills: true,
+          experienceLabel: true,
+        },
+      },
+    },
+  });
+
+  if (!existing) {
+    throw new NotFoundError("Application not found");
+  }
+
+  const [user, primaryResume] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { fullName: true },
+    }),
+    existing.resume
+      ? Promise.resolve(existing.resume)
+      : prisma.resume.findFirst({
+          where: { userId, isPrimary: true },
+          select: {
+            id: true,
+            fileName: true,
+            extractedSkills: true,
+            experienceLabel: true,
+          },
+        }),
+  ]);
+
+  const match = existing.job.jobMatches[0];
+  const draft = await generateRecruiterOutreachEmail({
+    candidateName: user?.fullName ?? "Candidate",
+    resumeSkills: primaryResume?.extractedSkills ?? existing.job.skills,
+    experienceLabel: primaryResume?.experienceLabel ?? "1.5+ years",
+    jobTitle: existing.jobTitle ?? existing.job.title,
+    companyName: existing.companyName ?? existing.job.company.name,
+    jobLocation: existing.job.location,
+    matchedSkills: match?.matchedSkills ?? existing.job.skills,
+    hasAttachment: Boolean(primaryResume),
+  });
+
+  const updated = await prisma.application.update({
+    where: { id: applicationId },
+    data: {
+      recruiterEmail: existing.recruiterEmail ?? existing.job.recruiterEmail,
+      outreachSubject: draft.subject,
+      outreachBody: draft.body,
+      ...(existing.resumeId ? {} : primaryResume ? { resumeId: primaryResume.id } : {}),
+    },
+    include: {
+      job: { include: { company: true } },
+      resume: { select: { id: true, title: true, fileName: true } },
+      logs: { orderBy: { createdAt: "desc" } },
+    },
+  });
+
+  return updated;
+}
+
+export async function sendApplicationOutreachEmail(
+  userId: string,
+  applicationId: string,
+  params: {
+    recruiterEmail: string;
+    subject: string;
+    body: string;
+    resumeId?: string;
+  }
+) {
+  const existing = await prisma.application.findFirst({
+    where: { id: applicationId, userId },
+    include: {
+      job: { include: { company: true } },
+      resume: { select: { id: true, title: true, fileName: true } },
+    },
+  });
+
+  if (!existing) {
+    throw new NotFoundError("Application not found");
+  }
+
+  const companyName = existing.companyName ?? existing.job.company.name;
+  const jobTitle = existing.jobTitle ?? existing.job.title;
+  const loadedResume = await loadUserResumeAttachment(
+    userId,
+    params.resumeId ?? existing.resumeId
+  );
+
+  await sendAuthorizedRecruiterEmail({
+    userId,
+    applicationId,
+    to: params.recruiterEmail,
+    subject: params.subject,
+    bodyText: params.body,
+    attachment: loadedResume?.attachment,
+  });
+
+  const now = new Date();
+  const nextStatus =
+    existing.status === ApplicationStatus.INTERVIEW ||
+    existing.status === ApplicationStatus.SELECTED ||
+    existing.status === ApplicationStatus.UNDER_REVIEW
+      ? existing.status
+      : ApplicationStatus.APPLIED;
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const saved = await tx.application.update({
+      where: { id: applicationId },
+      data: {
+        recruiterEmail: params.recruiterEmail.trim().toLowerCase(),
+        outreachSubject: params.subject.trim(),
+        outreachBody: params.body.trim(),
+        resumeId: loadedResume?.resume.id ?? existing.resumeId,
+        approvedByUser: true,
+        approvedAt: existing.approvedAt ?? now,
+        status: nextStatus,
+        submissionChannel: "AUTHORIZED_API",
+        submissionConfirmed: true,
+        submissionConfirmedAt: existing.submissionConfirmedAt ?? now,
+        appliedAt: now,
+        failureReason: null,
+        employerResponse: `Recruiter email sent to ${params.recruiterEmail.trim().toLowerCase()}${loadedResume?.attachment ? ` (${loadedResume.attachment.filename} attached)` : ""}`,
+      },
+      include: {
+        job: { include: { company: true } },
+        resume: { select: { id: true, title: true, fileName: true } },
+        logs: { orderBy: { createdAt: "desc" } },
+      },
+    });
+
+    await tx.job.update({
+      where: { id: existing.jobId },
+      data: {
+        status: "APPLIED",
+        recruiterEmail:
+          existing.job.recruiterEmail ??
+          params.recruiterEmail.trim().toLowerCase(),
+      },
+    });
+
+    await tx.applicationLog.create({
+      data: {
+        userId,
+        applicationId,
+        category: "APPLICATION",
+        title: `Recruiter email sent & applied to ${companyName}`,
+        description: `Sent "${params.subject.trim()}" to ${params.recruiterEmail.trim().toLowerCase()}${loadedResume?.attachment ? ` with ${loadedResume.attachment.filename} attached` : ""}.`,
+        status: "COMPLETED",
+      },
+    });
+
+    await tx.notification.create({
+      data: {
+        userId,
+        title: `Applied to ${companyName} via Email`,
+        description: `Sent recruiter outreach for ${jobTitle}${loadedResume?.attachment ? ` with ${loadedResume.attachment.filename}` : ""}.`,
+        href: `/applications/${applicationId}`,
+      },
+    });
+
+    return saved;
+  });
+
+  return {
+    sent: true,
+    attachedResume: loadedResume?.attachment?.filename ?? null,
+    application: updated,
+  };
 }
