@@ -112,12 +112,12 @@ export function RecentJobsTable({
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="pl-6">Role & Company</TableHead>
-              <TableHead>Location</TableHead>
-              <TableHead>Compensation</TableHead>
+              <TableHead className="pl-4 sm:pl-6">Role &amp; Company</TableHead>
+              <TableHead className="hidden md:table-cell">Location</TableHead>
+              <TableHead className="hidden lg:table-cell">Compensation</TableHead>
               <TableHead>Match</TableHead>
               <TableHead>Status</TableHead>
-              <TableHead className="pr-6 text-right">Save</TableHead>
+              <TableHead className="pr-4 text-right sm:pr-6">Save</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -142,7 +142,7 @@ export function RecentJobsTable({
                 const isSaved = bookmarkedIds.has(job.id);
                 return (
                   <TableRow key={job.id}>
-                    <TableCell className="pl-6">
+                    <TableCell className="pl-4 sm:pl-6">
                       <div className="space-y-0.5">
                         <p className="font-medium text-foreground">
                           {job.title}
@@ -152,7 +152,7 @@ export function RecentJobsTable({
                         </p>
                       </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="hidden md:table-cell">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                           <MapPin className="h-3 w-3" />
@@ -163,7 +163,7 @@ export function RecentJobsTable({
                         </Badge>
                       </div>
                     </TableCell>
-                    <TableCell className="font-mono text-xs text-foreground">
+                    <TableCell className="hidden font-mono text-xs text-foreground lg:table-cell">
                       {job.salary}
                     </TableCell>
                     <TableCell>
@@ -184,7 +184,7 @@ export function RecentJobsTable({
                         {job.status}
                       </Badge>
                     </TableCell>
-                    <TableCell className="pr-6 text-right">
+                    <TableCell className="pr-4 text-right sm:pr-6">
                       <Button
                         type="button"
                         variant="ghost"

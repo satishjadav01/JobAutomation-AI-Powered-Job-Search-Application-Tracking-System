@@ -102,11 +102,11 @@ export function RecentApplicationsTable({
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="pl-6">Role & Company</TableHead>
-              <TableHead>Resume Version</TableHead>
+              <TableHead className="pl-4 sm:pl-6">Role &amp; Company</TableHead>
+              <TableHead className="hidden md:table-cell">Resume Version</TableHead>
               <TableHead>Status</TableHead>
-              <TableHead>Employer Response</TableHead>
-              <TableHead className="pr-6 text-right">Applied</TableHead>
+              <TableHead className="hidden lg:table-cell">Employer Response</TableHead>
+              <TableHead className="pr-4 text-right sm:pr-6">Applied</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -129,7 +129,7 @@ export function RecentApplicationsTable({
             ) : (
               applications.map((app) => (
                 <TableRow key={app.id}>
-                  <TableCell className="pl-6">
+                  <TableCell className="pl-4 sm:pl-6">
                     <div className="space-y-0.5">
                       <p className="font-medium text-foreground">{app.role}</p>
                       <p className="text-xs text-muted-foreground">
@@ -137,7 +137,7 @@ export function RecentApplicationsTable({
                       </p>
                     </div>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="hidden md:table-cell">
                     <span className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
                       <FileText className="h-3.5 w-3.5 text-primary/80" />
                       {app.resumeVersion}
@@ -148,10 +148,10 @@ export function RecentApplicationsTable({
                       {app.status}
                     </Badge>
                   </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
+                  <TableCell className="hidden text-xs text-muted-foreground lg:table-cell">
                     {app.employerResponse}
                   </TableCell>
-                  <TableCell className="pr-6 text-right font-mono text-xs text-muted-foreground">
+                  <TableCell className="pr-4 text-right font-mono text-xs text-muted-foreground sm:pr-6">
                     {app.appliedAt}
                   </TableCell>
                 </TableRow>
