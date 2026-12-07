@@ -320,6 +320,7 @@ async function markApplicationOutcome(params: {
 export async function executeAutoApplyForJob(params: {
   userId: string;
   jobId: string;
+  retryApplicationId?: string;
   matchScore: number;
   matchedSkills: string[];
   missingSkills: string[];
@@ -363,6 +364,7 @@ export async function executeAutoApplyForJob(params: {
       jobUrl: job.sourceUrl,
       companyName: job.company.name,
       jobTitle: job.title,
+      excludeApplicationId: params.retryApplicationId,
     });
 
     if (duplicate) {
@@ -416,36 +418,48 @@ export async function executeAutoApplyForJob(params: {
     ]);
 
     const app = await prisma.$transaction(async (tx) => {
-      const created = await tx.application.create({
-        data: {
-          userId: params.userId,
-          jobId: job.id,
-          resumeId: candidate.resumeId,
-          companyName: job.company.name,
-          jobTitle: job.title,
-          jobUrl: job.sourceUrl,
-          recruiterEmail: job.recruiterEmail,
-          outreachSubject: outreach.subject,
-          outreachBody: outreach.body,
-          status: ApplicationStatus.APPLYING,
-          applicationSource: portal,
-          matchScore: params.matchScore,
-          coverLetter: materials.coverLetter,
-          screeningAnswers:
-            materials.commonAnswers as unknown as Prisma.InputJsonValue,
-          approvedByUser: true,
-          approvedAt: new Date(),
-          submissionConfirmed: false,
-          employerResponse: `Auto-applying via ${portal} (${params.matchScore}% match)`,
-        },
-      });
+      const payload = {
+        resumeId: candidate.resumeId,
+        companyName: job.company.name,
+        jobTitle: job.title,
+        jobUrl: job.sourceUrl,
+        recruiterEmail: job.recruiterEmail,
+        outreachSubject: outreach.subject,
+        outreachBody: outreach.body,
+        status: ApplicationStatus.APPLYING,
+        applicationSource: portal,
+        matchScore: params.matchScore,
+        coverLetter: materials.coverLetter,
+        screeningAnswers:
+          materials.commonAnswers as unknown as Prisma.InputJsonValue,
+        approvedByUser: true,
+        approvedAt: new Date(),
+        submissionConfirmed: false,
+        failureReason: null,
+        employerResponse: `Auto-applying via ${portal} (${params.matchScore}% match)`,
+      };
+
+      const created = params.retryApplicationId
+        ? await tx.application.update({
+            where: { id: params.retryApplicationId },
+            data: payload,
+          })
+        : await tx.application.create({
+            data: {
+              userId: params.userId,
+              jobId: job.id,
+              ...payload,
+            },
+          });
 
       await tx.applicationLog.create({
         data: {
           userId: params.userId,
           applicationId: created.id,
           category: "APPLICATION",
-          title: `Started auto-apply for ${job.title} at ${job.company.name}`,
+          title: params.retryApplicationId
+            ? `Retried auto-apply for ${job.title} at ${job.company.name}`
+            : `Started auto-apply for ${job.title} at ${job.company.name}`,
           description: `Matched at ${params.matchScore}% and routed to ${portal} portal handler.`,
           status: "ACTIVE",
         },

@@ -47,10 +47,30 @@ async function main() {
       },
       skills: {
         create: [
-          { name: "TypeScript", category: "Language", proficiency: 95, yearsExp: 6 },
-          { name: "Next.js", category: "Framework", proficiency: 92, yearsExp: 4 },
-          { name: "PostgreSQL", category: "Database", proficiency: 85, yearsExp: 5 },
-          { name: "Node.js", category: "Runtime", proficiency: 90, yearsExp: 6 },
+          {
+            name: "TypeScript",
+            category: "Language",
+            proficiency: 95,
+            yearsExp: 6,
+          },
+          {
+            name: "Next.js",
+            category: "Framework",
+            proficiency: 92,
+            yearsExp: 4,
+          },
+          {
+            name: "PostgreSQL",
+            category: "Database",
+            proficiency: 85,
+            yearsExp: 5,
+          },
+          {
+            name: "Node.js",
+            category: "Runtime",
+            proficiency: 90,
+            yearsExp: 6,
+          },
         ],
       },
       resumes: {
@@ -58,13 +78,15 @@ async function main() {
           {
             title: "Full-Stack AI Systems",
             fileName: "Fullstack_AI_v4.pdf",
-            summary: "Focused on TypeScript, Next.js, Express, and PostgreSQL architecture.",
+            summary:
+              "Focused on TypeScript, Next.js, Express, and PostgreSQL architecture.",
             isPrimary: true,
           },
           {
             title: "Frontend Design Systems",
             fileName: "Frontend_Systems_v3.pdf",
-            summary: "Design systems, accessibility, and React performance optimization.",
+            summary:
+              "Design systems, accessibility, and React performance optimization.",
             isPrimary: false,
           },
         ],
@@ -73,7 +95,8 @@ async function main() {
         create: [
           {
             title: "PostgreSQL workspace seeded",
-            description: "Sample roles, applications, and timeline logs are ready.",
+            description:
+              "Sample roles, applications, and timeline logs are ready.",
             href: "/",
             isRead: false,
           },
@@ -91,12 +114,20 @@ async function main() {
     prisma.company.upsert({
       where: { name: "Linear" },
       update: {},
-      create: { name: "Linear", industry: "Developer Tools", location: "San Francisco, CA" },
+      create: {
+        name: "Linear",
+        industry: "Developer Tools",
+        location: "San Francisco, CA",
+      },
     }),
     prisma.company.upsert({
       where: { name: "Vercel" },
       update: {},
-      create: { name: "Vercel", industry: "Cloud Platform", location: "New York, NY" },
+      create: {
+        name: "Vercel",
+        industry: "Cloud Platform",
+        location: "New York, NY",
+      },
     }),
     prisma.company.upsert({
       where: { name: "Stripe" },
@@ -280,7 +311,8 @@ async function main() {
         applicationId: app2.id,
         category: "APPLICATION",
         title: "Submitted application to Stripe",
-        description: "Platform UI Engineer application submitted with Fullstack_AI_v4.pdf.",
+        description:
+          "Platform UI Engineer application submitted with Fullstack_AI_v4.pdf.",
         status: "COMPLETED",
         createdAt: daysAgo(4),
       },

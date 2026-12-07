@@ -11,14 +11,14 @@ const app = createApp();
 
 const server = app.listen(env.PORT, () => {
   console.log(
-    `JobPilot AI backend listening on http://127.0.0.1:${env.PORT} (${env.NODE_ENV})`
+    `JobPilot AI backend listening on http://127.0.0.1:${env.PORT} (${env.NODE_ENV})`,
   );
   void initializeDiscoveryScheduler({
     startWorker: env.SEPARATE_WORKER !== "true",
   }).then((scheduler) => {
     if (scheduler.available) {
       console.log(
-        `BullMQ connected: queues [${scheduler.queueName}, ${scheduler.gmailQueueName}], discovery=${scheduler.activeSchedulersCount}, gmail=${scheduler.activeGmailSchedulersCount}, worker=${scheduler.workerStatus}`
+        `BullMQ connected: queues [${scheduler.queueName}, ${scheduler.gmailQueueName}], discovery=${scheduler.activeSchedulersCount}, gmail=${scheduler.activeGmailSchedulersCount}, worker=${scheduler.workerStatus}`,
       );
     } else {
       console.log(`BullMQ scheduler unavailable: ${scheduler.reason}`);

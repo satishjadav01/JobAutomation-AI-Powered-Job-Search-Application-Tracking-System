@@ -29,17 +29,7 @@ export const applicationsRouter = Router();
 
 applicationsRouter.use(requireAuth);
 
-const ALL_STATUSES: ApplicationStatus[] = [
-  "SAVED",
-  "READY_TO_APPLY",
-  "PENDING_APPROVAL",
-  "APPLIED",
-  "UNDER_REVIEW",
-  "INTERVIEW",
-  "REJECTED",
-  "SELECTED",
-  "FAILED",
-];
+const ALL_STATUSES: ApplicationStatus[] = Object.values(ApplicationStatus);
 
 function getDayBoundsInTimezone(
   timezone: string,
@@ -727,11 +717,11 @@ applicationsRouter.post(
       if (existing.submissionConfirmed && existing.status === "APPLIED") {
         throw new BadRequestError("Application is already confirmed as submitted");
       }
-      await prisma.application.delete({ where: { id: existing.id } });
       const match = existing.job.jobMatches[0];
       const result = await executeAutoApplyForJob({
         userId,
         jobId: existing.jobId,
+        retryApplicationId: existing.id,
         matchScore: match?.matchScore ?? existing.matchScore ?? 80,
         matchedSkills: match?.matchedSkills ?? [],
         missingSkills: match?.missingSkills ?? [],

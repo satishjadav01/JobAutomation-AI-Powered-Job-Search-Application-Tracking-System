@@ -5,8 +5,9 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "worker:dev": "tsx watch src/worker.ts",
-    "build": "prisma migrate deploy && prisma generate && tsc",
+    "build": "prisma generate && tsc",
     "start": "node dist/server.js",
+    "start:migrate": "prisma migrate deploy && node dist/server.js",
     "worker": "node dist/worker.js",
     "typecheck": "tsc --noEmit",
     "prisma:generate": "prisma generate",
@@ -32,9 +33,9 @@
     "multer": "^2.5.0",
     "nodemailer": "^10.6.3",
     "pdf-parse": "^2.4.5",
-    "zod": "^3.25.56"
-  },
-  "devDependencies": {
+    "prisma": "^6.9.0",
+    "typescript": "^5.8.3",
+    "zod": "^3.25.56",
     "@types/bcryptjs": "^2.4.6",
     "@types/cookie-parser": "^1.4.8",
     "@types/cors": "^2.8.18",
@@ -43,12 +44,12 @@
     "@types/mailparser": "^3.9.0",
     "@types/multer": "^2.3.0",
     "@types/node": "^22.15.29",
-    "@types/nodemailer": "^8.0.2",
+    "@types/nodemailer": "^8.0.2"
+  },
+  "devDependencies": {
     "@types/pdfkit": "^0.17.7",
     "docx": "^9.16.2",
     "pdfkit": "^0.21.0",
-    "prisma": "^6.9.0",
-    "tsx": "^4.19.4",
-    "typescript": "^5.8.3"
+    "tsx": "^4.19.4"
   }
 }

@@ -453,6 +453,27 @@ export async function initializeDiscoveryScheduler(options?: {
           job.data.userId,
           job.data.triggerType
         );
+        const minuteBucket = Math.floor(Date.now() / 60_000);
+        await Promise.allSettled([
+          trackingQueue?.add(
+            "track-stale-applications",
+            { userId: job.data.userId },
+            {
+              jobId: `track-${job.data.userId}-${minuteBucket}`,
+              removeOnComplete: 50,
+              removeOnFail: 100,
+            }
+          ),
+          expirationQueue?.add(
+            "expire-old-jobs",
+            { userId: job.data.userId },
+            {
+              jobId: `expire-${job.data.userId}-${minuteBucket}`,
+              removeOnComplete: 50,
+              removeOnFail: 100,
+            }
+          ),
+        ]);
       },
       {
         connection: redisClient.duplicate(),

@@ -63,7 +63,10 @@ function stripHtmlTags(html: string): string {
     .trim();
 }
 
-function mapGmailAuthError(err: unknown, context: "verify" | "sync" | "send"): AppError {
+function mapGmailAuthError(
+  err: unknown,
+  context: "verify" | "sync" | "send",
+): AppError {
   const rawMessage = err instanceof Error ? err.message : String(err);
   const lower = rawMessage.toLowerCase();
 
@@ -78,7 +81,7 @@ function mapGmailAuthError(err: unknown, context: "verify" | "sync" | "send"): A
     return new AppError(
       "Gmail rejected your email or App Password. Ensure 2-Step Verification is enabled and use a 16-character Google App Password (not your regular Gmail password).",
       401,
-      "GMAIL_APP_PASSWORD_INVALID"
+      "GMAIL_APP_PASSWORD_INVALID",
     );
   }
 
@@ -92,7 +95,7 @@ function mapGmailAuthError(err: unknown, context: "verify" | "sync" | "send"): A
     return new AppError(
       "Connection to Gmail IMAP/SMTP timed out. Ensure your network or hosting provider allows outbound ports 993/465/587, or connect via Gmail OAuth 2.0 (HTTPS).",
       502,
-      "GMAIL_NETWORK_ERROR"
+      "GMAIL_NETWORK_ERROR",
     );
   }
 
@@ -103,13 +106,17 @@ function mapGmailAuthError(err: unknown, context: "verify" | "sync" | "send"): A
         ? "Failed to sync Gmail inbox via IMAP"
         : "Failed to send approved reply via Gmail SMTP";
 
-  return new AppError(`${prefix}: ${rawMessage.slice(0, 200)}`, 502, "GMAIL_IMAP_SMTP_ERROR");
+  return new AppError(
+    `${prefix}: ${rawMessage.slice(0, 200)}`,
+    502,
+    "GMAIL_IMAP_SMTP_ERROR",
+  );
 }
 
 function createSmtpTransporter(
   gmailAddress: string,
   appPassword: string,
-  port: 465 | 587 = 465
+  port: 465 | 587 = 465,
 ) {
   return nodemailer.createTransport({
     host: "smtp.gmail.com",
@@ -140,7 +147,7 @@ function isTimeoutOrNetworkError(err: unknown): boolean {
 
 async function verifySmtpWithFallback(
   gmailAddress: string,
-  appPassword: string
+  appPassword: string,
 ): Promise<void> {
   const smtp465 = createSmtpTransporter(gmailAddress, appPassword, 465);
   try {
@@ -185,7 +192,7 @@ const defaultTransport: AppPasswordTransport = {
     const cleanPassword = normalizeAppPassword(appPassword);
     if (cleanPassword.length < 8) {
       throw new BadRequestError(
-        "Enter a valid Google App Password (typically 16 characters)."
+        "Enter a valid Google App Password (typically 16 characters).",
       );
     }
 
@@ -219,7 +226,7 @@ const defaultTransport: AppPasswordTransport = {
       // outbound SMTP. Sending will retry ports 465 and 587 when needed.
       console.warn(
         "Gmail SMTP verification unavailable; IMAP connection verified:",
-        mapGmailAuthError(err, "verify").message
+        mapGmailAuthError(err, "verify").message,
       );
     }
   },
@@ -245,7 +252,7 @@ const defaultTransport: AppPasswordTransport = {
             (m) =>
               m.specialUse === "\\All" ||
               m.path.toLowerCase() === "[gmail]/all mail" ||
-              m.path.toLowerCase() === "[google mail]/all mail"
+              m.path.toLowerCase() === "[google mail]/all mail",
           );
           if (allMailBox) {
             targetMailbox = allMailBox.path;
@@ -271,7 +278,7 @@ const defaultTransport: AppPasswordTransport = {
           for await (const headerMsg of imap.fetch(
             recentUids,
             { uid: true, envelope: true },
-            { uid: true }
+            { uid: true },
           )) {
             const msgId = headerMsg.envelope?.messageId?.trim();
             if (!msgId || !existingMessageIds.has(msgId)) {
@@ -293,7 +300,7 @@ const defaultTransport: AppPasswordTransport = {
           for await (const msg of imap.fetch(
             batch,
             { uid: true, source: true, internalDate: true },
-            { uid: true }
+            { uid: true },
           )) {
             if (!msg.source) continue;
             const parsed = await simpleParser(msg.source);
@@ -410,7 +417,7 @@ export function getAppPasswordTransport(): AppPasswordTransport {
 }
 
 export function setAppPasswordTransportForTests(
-  transport: AppPasswordTransport | null
+  transport: AppPasswordTransport | null,
 ): void {
   activeTransport = transport ?? defaultTransport;
 }

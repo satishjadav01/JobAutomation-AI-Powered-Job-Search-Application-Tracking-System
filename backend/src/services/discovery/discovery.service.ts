@@ -97,8 +97,11 @@ async function getUserPreferences(
         }
       : {}),
     skills: mergedSkills,
-    ...(primaryResume?.experienceYears != null
-      ? { experienceYears: primaryResume.experienceYears }
+    ...((primaryResume?.experienceYears ?? profile?.experienceYears) != null
+      ? {
+          experienceYears: (primaryResume?.experienceYears ??
+            profile?.experienceYears) as number,
+        }
       : {}),
     ...(profile?.targetSalaryMin
       ? { expectedSalaryMinInr: profile.targetSalaryMin }
@@ -124,16 +127,18 @@ export async function runJobDiscoveryForUser(
   }
 
   activeDiscoveryUsers.add(userId);
-  const syncLog = await prisma.jobSyncLog.create({
-    data: {
-      userId,
-      triggerType,
-      status: "RUNNING",
-      startedAt: new Date(),
-    },
-  });
+  let syncLogId = "";
 
   try {
+    const syncLog = await prisma.jobSyncLog.create({
+      data: {
+        userId,
+        triggerType,
+        status: "RUNNING",
+        startedAt: new Date(),
+      },
+    });
+    syncLogId = syncLog.id;
     const [user, settings, primaryResume, gmailConnection] = await Promise.all([
       prisma.user.findUnique({
         where: { id: userId },
@@ -643,7 +648,7 @@ export async function runJobDiscoveryForUser(
   });
 
   await prisma.jobSyncLog.update({
-    where: { id: syncLog.id },
+    where: { id: syncLogId },
     data: {
       status: "COMPLETED",
       completedAt: new Date(),
@@ -655,7 +660,7 @@ export async function runJobDiscoveryForUser(
 
   return {
     runId: run.id,
-    syncLogId: syncLog.id,
+    syncLogId,
     triggerType,
     totalFetched: run.totalFetched,
     newJobsInserted: run.newJobsInserted,
@@ -670,16 +675,18 @@ export async function runJobDiscoveryForUser(
   };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    await prisma.jobSyncLog
-      .update({
-        where: { id: syncLog.id },
-        data: {
-          status: "FAILED",
-          completedAt: new Date(),
-          errors: errMsg.slice(0, 1000),
-        },
-      })
-      .catch(() => undefined);
+    if (syncLogId) {
+      await prisma.jobSyncLog
+        .update({
+          where: { id: syncLogId },
+          data: {
+            status: "FAILED",
+            completedAt: new Date(),
+            errors: errMsg.slice(0, 1000),
+          },
+        })
+        .catch(() => undefined);
+    }
     throw err;
   } finally {
     activeDiscoveryUsers.delete(userId);
