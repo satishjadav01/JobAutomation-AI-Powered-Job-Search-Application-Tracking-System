@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { apiRequest } from "@/lib/api-client";
+import { apiRequest, setStoredAuthToken } from "@/lib/api-client";
 
 export interface AuthUser {
   id: string;
@@ -50,10 +50,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refreshUser]);
 
   const login = async (email: string, password: string) => {
-    const res = await apiRequest<{ user: AuthUser }>("/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password }),
-    });
+    const res = await apiRequest<{ user: AuthUser; token?: string }>(
+      "/auth/login",
+      {
+        method: "POST",
+        body: JSON.stringify({ email, password }),
+      }
+    );
+    if (res.token) setStoredAuthToken(res.token);
     setUser(res.user);
     await refreshUser();
   };
@@ -63,10 +67,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     email: string,
     password: string
   ) => {
-    const res = await apiRequest<{ user: AuthUser }>("/auth/register", {
-      method: "POST",
-      body: JSON.stringify({ fullName, email, password }),
-    });
+    const res = await apiRequest<{ user: AuthUser; token?: string }>(
+      "/auth/register",
+      {
+        method: "POST",
+        body: JSON.stringify({ fullName, email, password }),
+      }
+    );
+    if (res.token) setStoredAuthToken(res.token);
     setUser(res.user);
     await refreshUser();
   };
@@ -75,6 +83,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await apiRequest("/auth/logout", { method: "POST" });
     } finally {
+      setStoredAuthToken(null);
       setUser(null);
     }
   };
