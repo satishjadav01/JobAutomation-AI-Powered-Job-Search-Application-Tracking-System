@@ -26,7 +26,7 @@ export function SidebarNav({ onNavigate }: SidebarNavProps) {
           onClick={onNavigate}
           className="flex items-center gap-2.5 font-semibold tracking-tight text-foreground"
         >
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-violet-600 text-primary-foreground shadow-sm shadow-primary/25">
             <Compass className="h-4 w-4" />
           </div>
           <div className="flex items-center gap-1.5">
@@ -64,9 +64,9 @@ export function SidebarNav({ onNavigate }: SidebarNavProps) {
                     onClick={onNavigate}
                     aria-current={isActive ? "page" : undefined}
                     className={cn(
-                      "group flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+                      "group relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-all duration-150",
                       isActive
-                        ? "bg-sidebar-accent text-sidebar-accent-foreground shadow-sm"
+                        ? "bg-gradient-to-r from-primary/15 via-primary/10 to-transparent text-sidebar-accent-foreground shadow-sm ring-1 ring-primary/20"
                         : "text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground"
                     )}
                   >

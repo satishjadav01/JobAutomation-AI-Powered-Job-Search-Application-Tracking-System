@@ -12,8 +12,10 @@ export function AppShell({ children }: AppShellProps) {
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <Header />
-        <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          <div className="mx-auto w-full max-w-7xl">{children}</div>
+        <main className="flex-1 bg-gradient-to-b from-primary/[0.02] to-transparent px-4 py-6 sm:px-6 lg:px-8">
+          <div className="mx-auto w-full max-w-7xl animate-fade-up">
+            {children}
+          </div>
         </main>
       </div>
     </div>
