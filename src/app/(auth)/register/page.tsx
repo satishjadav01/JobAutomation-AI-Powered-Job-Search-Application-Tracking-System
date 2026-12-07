@@ -55,11 +55,11 @@ export default function RegisterPage() {
             className="inline-flex items-center gap-2 text-sm font-semibold text-foreground"
           >
             <Image
-              src="/jobpilot-logo.jpg"
+              src="/jobpilot-logo.png"
               alt="JobPilot AI"
               width={32}
               height={32}
-              className="h-8 w-8 rounded-lg object-cover shadow-sm ring-1 ring-primary/25"
+              className="h-8 w-8 rounded-full object-cover shadow-sm ring-1 ring-primary/25"
             />
             <span>JobPilot AI</span>
           </Link>

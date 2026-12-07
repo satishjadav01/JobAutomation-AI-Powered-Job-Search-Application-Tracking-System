@@ -130,11 +130,11 @@ export function LandingPage() {
             className="flex items-center gap-2.5 font-semibold tracking-tight"
           >
             <Image
-              src="/jobpilot-logo.jpg"
+              src="/jobpilot-logo.png"
               alt="JobPilot AI"
               width={36}
               height={36}
-              className="h-9 w-9 rounded-xl object-cover shadow-sm ring-1 ring-primary/25"
+              className="h-9 w-9 rounded-full object-cover shadow-sm ring-1 ring-primary/25"
             />
             <span className="text-base font-bold tracking-tight">
               JobPilot <span className="text-primary">AI</span>
@@ -391,11 +391,11 @@ export function LandingPage() {
       <footer className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 py-10 text-xs text-muted-foreground sm:flex-row sm:px-6">
         <div className="flex items-center gap-2 font-medium text-foreground">
           <Image
-            src="/jobpilot-logo.jpg"
+            src="/jobpilot-logo.png"
             alt="JobPilot AI"
             width={20}
             height={20}
-            className="h-5 w-5 rounded-md object-cover"
+            className="h-5 w-5 rounded-full object-cover"
           />
           <span>JobPilot AI</span>
           <span className="text-muted-foreground">· Autonomous Career Ops</span>

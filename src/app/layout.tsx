@@ -11,8 +11,8 @@ export const metadata: Metadata = {
   description:
     "Modern SaaS workspace for organizing job discovery, applications, resumes, and career analytics.",
   icons: {
-    icon: "/jobpilot-logo.jpg",
-    apple: "/jobpilot-logo.jpg",
+    icon: "/jobpilot-logo.png",
+    apple: "/jobpilot-logo.png",
   },
 };
 

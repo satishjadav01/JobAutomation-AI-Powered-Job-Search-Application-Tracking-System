@@ -27,11 +27,11 @@ export function SidebarNav({ onNavigate }: SidebarNavProps) {
           className="flex items-center gap-2.5 font-semibold tracking-tight text-foreground"
         >
           <Image
-            src="/jobpilot-logo.jpg"
+            src="/jobpilot-logo.png"
             alt="JobPilot AI"
             width={32}
             height={32}
-            className="h-8 w-8 rounded-lg object-cover shadow-sm ring-1 ring-primary/25"
+            className="h-8 w-8 rounded-full object-cover shadow-sm ring-1 ring-primary/25"
           />
           <div className="flex items-center gap-1.5">
             <span className="text-sm font-semibold">JobPilot</span>
