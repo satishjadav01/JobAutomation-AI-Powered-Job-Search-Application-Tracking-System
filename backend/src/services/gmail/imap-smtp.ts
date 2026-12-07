@@ -1,7 +1,11 @@
+import dns from "node:dns";
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import nodemailer from "nodemailer";
 import { AppError, BadRequestError } from "../../lib/errors";
+
+// Force IPv4 resolution first so cloud containers (Render/Docker) do not hang on unreachable IPv6 routes to Gmail
+dns.setDefaultResultOrder("ipv4first");
 
 export type SyncMailboxFolder = "ALL_MAIL" | "INBOX";
 
@@ -78,9 +82,15 @@ function mapGmailAuthError(err: unknown, context: "verify" | "sync" | "send"): A
     );
   }
 
-  if (lower.includes("enotfound") || lower.includes("etimedout") || lower.includes("econnrefused")) {
+  if (
+    lower.includes("enotfound") ||
+    lower.includes("etimedout") ||
+    lower.includes("econnrefused") ||
+    lower.includes("timeout") ||
+    lower.includes("greeting never received")
+  ) {
     return new AppError(
-      "Could not reach Gmail IMAP/SMTP servers. Check your internet connection and try again.",
+      "Connection to Gmail IMAP/SMTP timed out. Ensure your network or hosting provider allows outbound ports 993/465/587, or connect via Gmail OAuth 2.0 (HTTPS).",
       502,
       "GMAIL_NETWORK_ERROR"
     );
@@ -96,19 +106,61 @@ function mapGmailAuthError(err: unknown, context: "verify" | "sync" | "send"): A
   return new AppError(`${prefix}: ${rawMessage.slice(0, 200)}`, 502, "GMAIL_IMAP_SMTP_ERROR");
 }
 
-function createSmtpTransporter(gmailAddress: string, appPassword: string) {
+function createSmtpTransporter(
+  gmailAddress: string,
+  appPassword: string,
+  port: 465 | 587 = 465
+) {
   return nodemailer.createTransport({
     host: "smtp.gmail.com",
-    port: 465,
-    secure: true,
-    connectionTimeout: 15_000,
-    greetingTimeout: 10_000,
-    socketTimeout: 15_000,
+    port,
+    secure: port === 465,
+    requireTLS: port === 587,
+    connectionTimeout: 8_000,
+    greetingTimeout: 8_000,
+    socketTimeout: 10_000,
     auth: {
       user: gmailAddress,
       pass: appPassword,
     },
   });
+}
+
+function isTimeoutOrNetworkError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes("timeout") ||
+    msg.includes("etimedout") ||
+    msg.includes("econnrefused") ||
+    msg.includes("enotfound") ||
+    msg.includes("ehostunreach") ||
+    msg.includes("greeting never received")
+  );
+}
+
+async function verifySmtpWithFallback(
+  gmailAddress: string,
+  appPassword: string
+): Promise<void> {
+  const smtp465 = createSmtpTransporter(gmailAddress, appPassword, 465);
+  try {
+    await smtp465.verify();
+    return;
+  } catch (err) {
+    if (!isTimeoutOrNetworkError(err)) {
+      throw err;
+    }
+  } finally {
+    smtp465.close();
+  }
+
+  // Fallback to STARTTLS port 587 if port 465 is blocked/throttled
+  const smtp587 = createSmtpTransporter(gmailAddress, appPassword, 587);
+  try {
+    await smtp587.verify();
+  } finally {
+    smtp587.close();
+  }
 }
 
 function createImapClient(gmailAddress: string, appPassword: string) {
@@ -117,9 +169,9 @@ function createImapClient(gmailAddress: string, appPassword: string) {
     port: 993,
     secure: true,
     logger: false,
-    connectionTimeout: 15_000,
-    greetingTimeout: 10_000,
-    socketTimeout: 20_000,
+    connectionTimeout: 10_000,
+    greetingTimeout: 8_000,
+    socketTimeout: 15_000,
     auth: {
       user: gmailAddress,
       pass: appPassword,
@@ -136,22 +188,25 @@ const defaultTransport: AppPasswordTransport = {
       );
     }
 
-    const imap = createImapClient(gmailAddress, cleanPassword);
-    try {
-      await imap.connect();
-      await imap.logout().catch(() => {});
-    } catch (err) {
-      await imap.close();
-      throw mapGmailAuthError(err, "verify");
-    }
+    const verifyImap = async () => {
+      const imap = createImapClient(gmailAddress, cleanPassword);
+      try {
+        await imap.connect();
+        await imap.logout().catch(() => {});
+      } catch (err) {
+        await imap.close();
+        throw err;
+      }
+    };
 
-    const smtp = createSmtpTransporter(gmailAddress, cleanPassword);
     try {
-      await smtp.verify();
+      await Promise.all([
+        verifyImap(),
+        verifySmtpWithFallback(gmailAddress, cleanPassword),
+      ]);
     } catch (err) {
+      if (err instanceof AppError) throw err;
       throw mapGmailAuthError(err, "verify");
-    } finally {
-      smtp.close();
     }
   },
 
@@ -299,24 +354,37 @@ const defaultTransport: AppPasswordTransport = {
     attachments,
   }) {
     const cleanPassword = normalizeAppPassword(appPassword);
-    const smtp = createSmtpTransporter(gmailAddress, cleanPassword);
+    const mailOptions = {
+      from: gmailAddress,
+      to,
+      subject,
+      text,
+      ...(inReplyTo && inReplyTo.includes("@")
+        ? { inReplyTo, references: inReplyTo }
+        : {}),
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+    };
 
+    const smtp465 = createSmtpTransporter(gmailAddress, cleanPassword, 465);
     try {
-      const info = await smtp.sendMail({
-        from: gmailAddress,
-        to,
-        subject,
-        text,
-        ...(inReplyTo && inReplyTo.includes("@")
-          ? { inReplyTo, references: inReplyTo }
-          : {}),
-        ...(attachments && attachments.length > 0 ? { attachments } : {}),
-      });
+      const info = await smtp465.sendMail(mailOptions);
+      return { messageId: info.messageId };
+    } catch (err) {
+      if (!isTimeoutOrNetworkError(err)) {
+        throw mapGmailAuthError(err, "send");
+      }
+    } finally {
+      smtp465.close();
+    }
+
+    const smtp587 = createSmtpTransporter(gmailAddress, cleanPassword, 587);
+    try {
+      const info = await smtp587.sendMail(mailOptions);
       return { messageId: info.messageId };
     } catch (err) {
       throw mapGmailAuthError(err, "send");
     } finally {
-      smtp.close();
+      smtp587.close();
     }
   },
 };
