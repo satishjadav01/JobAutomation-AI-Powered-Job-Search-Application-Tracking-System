@@ -2,8 +2,9 @@
 
 import * as React from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { Compass, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { Button } from "@/components/ui/button";
 import {
@@ -53,9 +54,13 @@ export default function RegisterPage() {
             href="/"
             className="inline-flex items-center gap-2 text-sm font-semibold text-foreground"
           >
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-              <Compass className="h-4 w-4" />
-            </div>
+            <Image
+              src="/jobpilot-logo.jpg"
+              alt="JobPilot AI"
+              width={32}
+              height={32}
+              className="h-8 w-8 rounded-lg object-cover shadow-sm ring-1 ring-primary/25"
+            />
             <span>JobPilot AI</span>
           </Link>
           <div className="space-y-1">

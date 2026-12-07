@@ -10,6 +10,10 @@ export const metadata: Metadata = {
   },
   description:
     "Modern SaaS workspace for organizing job discovery, applications, resumes, and career analytics.",
+  icons: {
+    icon: "/jobpilot-logo.jpg",
+    apple: "/jobpilot-logo.jpg",
+  },
 };
 
 export default function RootLayout({

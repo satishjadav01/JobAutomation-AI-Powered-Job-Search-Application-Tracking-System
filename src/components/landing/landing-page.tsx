@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import {
   ArrowRight,
   BarChart3,
@@ -128,9 +129,13 @@ export function LandingPage() {
             href="/"
             className="flex items-center gap-2.5 font-semibold tracking-tight"
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-violet-600 text-primary-foreground shadow-sm shadow-primary/25">
-              <Compass className="h-4 w-4" />
-            </div>
+            <Image
+              src="/jobpilot-logo.jpg"
+              alt="JobPilot AI"
+              width={36}
+              height={36}
+              className="h-9 w-9 rounded-xl object-cover shadow-sm ring-1 ring-primary/25"
+            />
             <span className="text-base font-bold tracking-tight">
               JobPilot <span className="text-primary">AI</span>
             </span>
@@ -385,7 +390,13 @@ export function LandingPage() {
       {/* Footer */}
       <footer className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 py-10 text-xs text-muted-foreground sm:flex-row sm:px-6">
         <div className="flex items-center gap-2 font-medium text-foreground">
-          <Compass className="h-4 w-4 text-primary" />
+          <Image
+            src="/jobpilot-logo.jpg"
+            alt="JobPilot AI"
+            width={20}
+            height={20}
+            className="h-5 w-5 rounded-md object-cover"
+          />
           <span>JobPilot AI</span>
           <span className="text-muted-foreground">· Autonomous Career Ops</span>
         </div>

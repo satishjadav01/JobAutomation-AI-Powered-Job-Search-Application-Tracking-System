@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { Compass } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { Badge } from "@/components/ui/badge";
 import { NAV_GROUPS } from "@/config/navigation";
@@ -26,9 +26,13 @@ export function SidebarNav({ onNavigate }: SidebarNavProps) {
           onClick={onNavigate}
           className="flex items-center gap-2.5 font-semibold tracking-tight text-foreground"
         >
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-violet-600 text-primary-foreground shadow-sm shadow-primary/25">
-            <Compass className="h-4 w-4" />
-          </div>
+          <Image
+            src="/jobpilot-logo.jpg"
+            alt="JobPilot AI"
+            width={32}
+            height={32}
+            className="h-8 w-8 rounded-lg object-cover shadow-sm ring-1 ring-primary/25"
+          />
           <div className="flex items-center gap-1.5">
             <span className="text-sm font-semibold">JobPilot</span>
             <Badge
