@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "worker:dev": "tsx watch src/worker.ts",
-    "build": "prisma generate && tsc",
+    "build": "prisma migrate deploy && prisma generate && tsc",
     "start": "node dist/server.js",
     "worker": "node dist/worker.js",
     "typecheck": "tsc --noEmit",
