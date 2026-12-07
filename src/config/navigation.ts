@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  Bot,
   Briefcase,
   FileText,
   LayoutDashboard,
@@ -19,6 +20,12 @@ export const NAV_GROUPS: NavGroup[] = [
         href: "/dashboard",
         icon: LayoutDashboard,
         description: "Overview of your job search workspace and readiness.",
+      },
+      {
+        title: "AI Agent",
+        href: "/agent",
+        icon: Bot,
+        description: "Central autonomous AI agent orchestrating jobs, resumes, applications, and Gmail.",
       },
       {
         title: "Jobs",

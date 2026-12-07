@@ -98,6 +98,10 @@ model User {
   tailoredResumes    TailoredResume[]
   interviews         Interview[]
   recommendations    JobRecommendation[]
+  agentConversations AgentConversation[]
+  agentMessages      AgentMessage[]
+  agentTasks         AgentTask[]
+  agentMemories      AgentMemory[]
 
   @@index([email])
 }
@@ -433,6 +437,8 @@ model AutomationSetting {
   allowedSources             String[] @default(["Adzuna", "Greenhouse", "Lever", "Ashby", "Remotive", "Arbeitnow"])
   syncIntervalMinutes        Int      @default(30)
   primaryResumeId            String?
+  agentAutoExecuteExternal   Boolean  @default(false)
+  agentMaxSteps              Int      @default(6)
   emailNotifications         Boolean  @default(true)
   compactDensity             Boolean  @default(false)
   timezone                   String   @default("Asia/Kolkata")
@@ -507,4 +513,93 @@ model JobRecommendation {
   @@index([userId, score])
   @@index([userId, category])
   @@index([userId, isDismissed])
+}
+
+model AgentConversation {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String   @default("New Agent Session")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages AgentMessage[]
+  tasks    AgentTask[]
+
+  @@index([userId, updatedAt])
+}
+
+model AgentMessage {
+  id             String   @id @default(cuid())
+  conversationId String
+  userId         String
+  role           String
+  content        String
+  toolCalls      Json?
+  createdAt      DateTime @default(now())
+
+  conversation AgentConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@index([userId])
+}
+
+model AgentTask {
+  id             String    @id @default(cuid())
+  userId         String
+  conversationId String?
+  intent         String
+  prompt         String
+  status         String    @default("PENDING")
+  plan           Json?
+  result         Json?
+  error          String?
+  stepsExecuted  Int       @default(0)
+  durationMs     Int?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  user           User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation   AgentConversation?   @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  toolExecutions AgentToolExecution[]
+
+  @@index([userId, createdAt])
+  @@index([userId, status])
+}
+
+model AgentToolExecution {
+  id             String   @id @default(cuid())
+  taskId         String
+  userId         String
+  toolName       String
+  permissionTier String
+  status         String   @default("COMPLETED")
+  input          Json?
+  output         Json?
+  error          String?
+  durationMs     Int?
+  createdAt      DateTime @default(now())
+
+  task AgentTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, createdAt])
+  @@index([userId, toolName])
+}
+
+model AgentMemory {
+  id        String   @id @default(cuid())
+  userId    String
+  key       String
+  category  String   @default("PREFERENCE")
+  value     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@index([userId, category])
 }

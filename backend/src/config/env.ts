@@ -24,6 +24,8 @@ const envSchema = z.object({
   USAJOBS_API_KEY: z.string().optional(),
   USAJOBS_USER_AGENT: z.string().optional(),
   JOOBLE_API_KEY: z.string().optional(),
+  TAVILY_API_KEY: z.string().optional(),
+  BRAVE_SEARCH_API_KEY: z.string().optional(),
   DISCOVERY_CRON: z.string().default("*/30 * * * *"),
   GMAIL_SYNC_CRON: z.string().default("*/5 * * * *"),
   APP_TIMEZONE: z.string().default("Asia/Kolkata"),

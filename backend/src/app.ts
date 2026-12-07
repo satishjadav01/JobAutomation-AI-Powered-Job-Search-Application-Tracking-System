@@ -18,6 +18,7 @@ import { notificationsRouter } from "./routes/notifications.routes";
 import { profileRouter } from "./routes/profile.routes";
 import { recommendationsRouter } from "./routes/recommendations.routes";
 import { resumesRouter } from "./routes/resumes.routes";
+import { agentRouter } from "./agents/orchestrator/agent.routes";
 
 export function createApp() {
   const app = express();
@@ -39,6 +40,7 @@ export function createApp() {
   app.use("/api/resumes", resumesRouter);
   app.use("/api/jobs", jobsRouter);
   app.use("/api/recommendations", recommendationsRouter);
+  app.use("/api/agent", agentRouter);
   app.use("/api/job-sync", jobSyncRouter);
   app.use("/api/job-sources", jobSourcesRouter);
   app.use("/api/automation", automationRouter);
