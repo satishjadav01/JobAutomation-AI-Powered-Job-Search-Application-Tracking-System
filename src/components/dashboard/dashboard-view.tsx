@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
+  Bot,
   Calendar,
   Clock,
   Database,
@@ -27,7 +28,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { PageHeader } from "@/components/shared/page-header";
+import { AiRecommendationsPanel } from "@/components/dashboard/ai-recommendations-panel";
 import { ApplicationStatusChart } from "@/components/dashboard/application-status-chart";
 import { AutomationTimeline } from "@/components/dashboard/automation-timeline";
 import { DailyActivityChart } from "@/components/dashboard/daily-activity-chart";
@@ -416,22 +417,44 @@ export function DashboardView() {
         </div>
       ) : null}
 
-      {/* Header + Date Range & Search Controls */}
-      <div className="flex flex-col gap-4 border-b pb-5 lg:flex-row lg:items-end lg:justify-between">
-        <PageHeader
-          title="Dashboard"
-          description="Monitor job discovery, outbound applications, employer responses, and pipeline velocity."
-          actions={
-            user ? (
+      {/* Personalized Welcome Banner + Date Range & Search Controls */}
+      <div className="flex flex-col gap-4 rounded-2xl border border-border/80 bg-card/70 p-5 shadow-sm lg:flex-row lg:items-center lg:justify-between">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
+              {user
+                ? `Welcome back, ${user.fullName.split(" ")[0]}`
+                : "JobPilot AI Overview"}
+            </h1>
+            {user ? (
               <Badge variant="success" className="gap-1.5">
                 <Database className="h-3 w-3" />
                 PostgreSQL Live
               </Badge>
             ) : (
               <Badge variant="outline">Demo Preview</Badge>
-            )
-          }
-        />
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground sm:text-sm">
+            {user?.profile?.targetRole
+              ? `Targeting ${user.profile.targetRole} · Monitor job discovery, AI matches, and application velocity.`
+              : "Monitor job discovery, outbound applications, employer responses, and pipeline velocity."}
+          </p>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Button asChild size="sm" className="h-8 gap-1.5 text-xs">
+              <Link href="/agent">
+                <Bot className="h-3.5 w-3.5" />
+                Ask AI Agent
+              </Link>
+            </Button>
+            <Button asChild variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
+              <Link href="/jobs">
+                <Sparkles className="h-3.5 w-3.5" />
+                Discover Jobs
+              </Link>
+            </Button>
+          </div>
+        </div>
 
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
           <div className="relative w-full sm:w-64">
@@ -529,6 +552,9 @@ export function DashboardView() {
         hasActiveFilters={hasActiveFilters}
         onResetFilters={handleResetFilters}
       />
+
+      {/* AI Recommendations & Match Score Visualization */}
+      <AiRecommendationsPanel />
 
       {/* Hourly Automatic Job Discovery & Worker Telemetry */}
       {liveData?.automation ? (

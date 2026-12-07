@@ -2,7 +2,10 @@ import type { NextFunction, Request, Response } from "express";
 import { z } from "zod";
 import { NotFoundError } from "../../lib/errors";
 import { prisma } from "../../lib/prisma";
-import { getSchedulerStatus } from "../../queues/job-discovery.queue";
+import {
+  getSchedulerStatus,
+  scheduleUserDiscovery,
+} from "../../queues/job-discovery.queue";
 import {
   deleteAgentMemory,
   listAgentMemory,
@@ -30,6 +33,10 @@ export const agentMemoryUpsertSchema = z.object({
 export const agentSettingsSchema = z.object({
   agentAutoExecuteExternal: z.boolean().optional(),
   agentMaxSteps: z.coerce.number().int().min(1).max(8).optional(),
+  autoDiscoverJobs: z.boolean().optional(),
+  autoApplyEnabled: z.boolean().optional(),
+  requireApprovalBeforeApply: z.boolean().optional(),
+  minMatchScore: z.coerce.number().int().min(30).max(100).optional(),
 });
 
 export async function handleAgentChat(
@@ -331,6 +338,7 @@ export async function getAgentSettings(
         agentMaxSteps: true,
         autoDiscoverJobs: true,
         autoApplyEnabled: true,
+        requireApprovalBeforeApply: true,
         minMatchScore: true,
       },
     });
@@ -356,9 +364,15 @@ export async function updateAgentSettings(
         agentMaxSteps: true,
         autoDiscoverJobs: true,
         autoApplyEnabled: true,
+        requireApprovalBeforeApply: true,
         minMatchScore: true,
       },
     });
+    if (typeof body.autoDiscoverJobs === "boolean") {
+      await scheduleUserDiscovery(req.user!.id, body.autoDiscoverJobs).catch(
+        () => undefined
+      );
+    }
     res.json({ success: true, data: updated });
   } catch (err) {
     next(err);

@@ -160,6 +160,29 @@ export async function planAgentExecution(
     };
   }
 
+  if (/(find|discover|search).*new.*job.*apply|auto[- ]?apply.*new|find.*and.*apply/i.test(lower)) {
+    return {
+      intent: "AUTONOMOUS_FIND_AND_APPLY",
+      steps: [
+        {
+          toolName: "discover_jobs",
+          rationale: "Discover new worldwide jobs across all configured sources",
+          input: { autoQueue: true },
+        },
+        {
+          toolName: "match_and_recommend_jobs",
+          rationale: "Match discovered jobs against primary resume & preferences",
+          input: { limit: 15 },
+        },
+        {
+          toolName: "apply_eligible_jobs",
+          rationale: "Automatically submit applications to eligible high-match jobs",
+          input: { limit: 10 },
+        },
+      ],
+    };
+  }
+
   if (/apply.*eligible|auto[- ]?apply/i.test(lower)) {
     return {
       intent: "AUTO_APPLY_ELIGIBLE",

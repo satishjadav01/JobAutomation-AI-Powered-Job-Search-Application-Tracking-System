@@ -2,11 +2,13 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   Activity,
   AlertCircle,
   Bot,
   Brain,
+  Building2,
   CheckCircle2,
   Clock,
   Loader2,
@@ -19,6 +21,7 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  Users,
   Wrench,
   XCircle,
 } from "lucide-react";
@@ -41,12 +44,12 @@ import { ApiError, apiRequest } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 
 const SUGGESTED_COMMANDS = [
+  "Automatically find new jobs and apply to eligible openings",
   "Find all React.js jobs worldwide posted today.",
   "Match all new jobs with my latest resume.",
   "Analyze my last 30 days of applications.",
   "Show all failed applications.",
   "Prepare follow-up emails for applications older than five days.",
-  "Show worker health and sync status.",
 ];
 
 interface StepOutcome {
@@ -102,14 +105,35 @@ interface AgentSettingsPayload {
   agentMaxSteps: number;
   autoDiscoverJobs: boolean;
   autoApplyEnabled: boolean;
+  requireApprovalBeforeApply?: boolean;
   minMatchScore: number;
 }
 
-export function AgentView() {
+type AgentTab =
+  | "chat"
+  | "companies"
+  | "recruiters"
+  | "tasks"
+  | "memory"
+  | "tools"
+  | "settings";
+
+function AgentViewInner() {
   const { user, isLoading: authLoading } = useAuth();
-  const [tab, setTab] = React.useState<
-    "chat" | "tasks" | "memory" | "tools" | "settings"
-  >("chat");
+  const searchParams = useSearchParams();
+  const urlTab = searchParams.get("tab") as AgentTab | null;
+  const [tab, setTab] = React.useState<AgentTab>(urlTab ?? "chat");
+
+  React.useEffect(() => {
+    if (
+      urlTab &&
+      ["chat", "companies", "recruiters", "tasks", "memory", "tools", "settings"].includes(
+        urlTab
+      )
+    ) {
+      setTab(urlTab);
+    }
+  }, [urlTab]);
 
   const [conversations, setConversations] = React.useState<
     ConversationSummary[]
@@ -168,7 +192,10 @@ export function AgentView() {
     }
   };
 
-  const handleSend = async (textOverride?: string) => {
+  const handleSend = async (
+    textOverride?: string,
+    forceConfirmExternal?: boolean
+  ) => {
     const text = (textOverride ?? prompt).trim();
     if (!text || !user) return;
     setSending(true);
@@ -198,7 +225,7 @@ export function AgentView() {
         body: JSON.stringify({
           message: text,
           ...(activeConvId ? { conversationId: activeConvId } : {}),
-          confirmExternal,
+          confirmExternal: forceConfirmExternal ?? confirmExternal,
         }),
       });
 
@@ -354,6 +381,8 @@ export function AgentView() {
           <div className="flex flex-wrap items-center gap-2">
             {[
               { id: "chat" as const, label: "Agent Chat", icon: MessageSquare },
+              { id: "companies" as const, label: "Company Intelligence", icon: Building2 },
+              { id: "recruiters" as const, label: "Recruiter Finder", icon: Users },
               { id: "tasks" as const, label: "Task History", icon: Activity },
               { id: "memory" as const, label: "Agent Memory", icon: Brain },
               { id: "tools" as const, label: "Tools & Permissions", icon: Wrench },
@@ -425,16 +454,61 @@ export function AgentView() {
               {/* Main Chat Panel */}
               <Card className="lg:col-span-6">
                 <CardHeader className="border-b pb-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Bot className="h-4 w-4 text-primary" />
                       <CardTitle className="text-base">
                         Autonomous Command Center
                       </CardTitle>
                     </div>
-                    <Badge variant="outline" className="text-[10px]">
-                      {tools.length} Tools Ready
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={
+                          agentSettings?.agentAutoExecuteExternal &&
+                          agentSettings?.autoApplyEnabled
+                            ? "default"
+                            : "outline"
+                        }
+                        disabled={sending || !agentSettings}
+                        onClick={() => {
+                          const next = !(
+                            agentSettings?.agentAutoExecuteExternal &&
+                            agentSettings?.autoApplyEnabled
+                          );
+                          void handleSaveAgentSettings({
+                            agentAutoExecuteExternal: next,
+                            autoDiscoverJobs: next,
+                            autoApplyEnabled: next,
+                            requireApprovalBeforeApply: !next,
+                          } as Partial<AgentSettingsPayload>);
+                        }}
+                        className="h-7 gap-1.5 text-[11px]"
+                      >
+                        <Shield className="h-3 w-3" />
+                        {agentSettings?.agentAutoExecuteExternal &&
+                        agentSettings?.autoApplyEnabled
+                          ? "Autonomous: ON"
+                          : "Enable Autonomous"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={sending}
+                        onClick={() =>
+                          void handleSend(
+                            "Automatically find new jobs and apply to eligible openings",
+                            true
+                          )
+                        }
+                        className="h-7 gap-1.5 text-[11px]"
+                      >
+                        <Sparkles className="h-3 w-3 text-primary" />
+                        Find &amp; Auto-Apply
+                      </Button>
+                    </div>
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-4 p-4">
@@ -478,22 +552,48 @@ export function AgentView() {
                             {m.content}
                           </p>
                           {m.toolCalls && m.toolCalls.length > 0 ? (
-                            <div className="mt-2 flex flex-wrap gap-1.5 border-t pt-2">
-                              {m.toolCalls.map((tc, i) => (
-                                <Badge
-                                  key={`${tc.toolName}-${i}`}
-                                  variant={
-                                    tc.status === "COMPLETED"
-                                      ? "success"
-                                      : tc.status === "BLOCKED"
-                                      ? "warning"
-                                      : "destructive"
-                                  }
-                                  className="text-[10px]"
-                                >
-                                  {tc.toolName} · {tc.status} ({tc.durationMs}ms)
-                                </Badge>
-                              ))}
+                            <div className="mt-2 space-y-2 border-t pt-2">
+                              <div className="flex flex-wrap gap-1.5">
+                                {m.toolCalls.map((tc, i) => (
+                                  <Badge
+                                    key={`${tc.toolName}-${i}`}
+                                    variant={
+                                      tc.status === "COMPLETED"
+                                        ? "success"
+                                        : tc.status === "BLOCKED"
+                                        ? "warning"
+                                        : "destructive"
+                                    }
+                                    className="text-[10px]"
+                                  >
+                                    {tc.toolName} · {tc.status} ({tc.durationMs}ms)
+                                  </Badge>
+                                ))}
+                              </div>
+                              {m.toolCalls.some((tc) => tc.status === "BLOCKED") ? (
+                                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px]">
+                                  <span className="font-medium text-foreground">
+                                    External action requires your approval before execution.
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={sending}
+                                    onClick={() => {
+                                      const prevUserMsg = [...messages]
+                                        .reverse()
+                                        .find((msg) => msg.role === "user");
+                                      if (prevUserMsg) {
+                                        void handleSend(prevUserMsg.content, true);
+                                      }
+                                    }}
+                                    className="h-7 px-2.5 text-[11px]"
+                                  >
+                                    <Shield className="mr-1 h-3 w-3" />
+                                    Approve &amp; Execute
+                                  </Button>
+                                </div>
+                              ) : null}
                             </div>
                           ) : null}
                         </div>
@@ -763,6 +863,80 @@ export function AgentView() {
             </Card>
           ) : null}
 
+          {tab === "companies" ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Building2 className="h-4 w-4 text-primary" />
+                  Company Intelligence
+                </CardTitle>
+                <CardDescription>
+                  Research hiring companies, open roles, and recent engineering activity using the AI Agent.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    "Analyze companies with active openings in my workspace",
+                    "Find companies hiring React.js and Node.js developers",
+                  ].map((q) => (
+                    <Button
+                      key={q}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={sending}
+                      onClick={() => {
+                        setTab("chat");
+                        void handleSend(q);
+                      }}
+                    >
+                      <Sparkles className="mr-1.5 h-3.5 w-3.5 text-primary" />
+                      {q}
+                    </Button>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {tab === "recruiters" ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Users className="h-4 w-4 text-primary" />
+                  Recruiter Finder &amp; Outreach
+                </CardTitle>
+                <CardDescription>
+                  Discover public recruiter contacts for companies you applied to and draft personalized outreach.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    "Find recruiters for the companies where I applied",
+                    "Prepare follow-up emails for applications older than five days",
+                  ].map((q) => (
+                    <Button
+                      key={q}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={sending}
+                      onClick={() => {
+                        setTab("chat");
+                        void handleSend(q);
+                      }}
+                    >
+                      <Sparkles className="mr-1.5 h-3.5 w-3.5 text-primary" />
+                      {q}
+                    </Button>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          ) : null}
+
           {tab === "settings" && agentSettings ? (
             <Card>
               <CardHeader>
@@ -797,5 +971,20 @@ export function AgentView() {
         </>
       )}
     </div>
+  );
+}
+
+export function AgentView() {
+  return (
+    <React.Suspense
+      fallback={
+        <div className="space-y-4">
+          <div className="h-16 animate-pulse rounded-xl bg-muted/50" />
+          <div className="h-96 animate-pulse rounded-xl bg-muted/40" />
+        </div>
+      }
+    >
+      <AgentViewInner />
+    </React.Suspense>
   );
 }
