@@ -24,16 +24,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { apiRequest } from "@/lib/api-client";
 import {
-  getNotificationTonePreset,
   isNotificationSoundEnabled,
-  NOTIFICATION_TONES,
   playNotificationTone,
   primeNotificationAudio,
   setNotificationSoundEnabled,
-  setNotificationTonePreset,
-  type NotificationTonePreset,
 } from "@/lib/notification-sound";
-import { cn } from "@/lib/utils";
 
 interface NotificationItem {
   id: string;
@@ -60,14 +55,11 @@ export function NotificationsMenu() {
     FALLBACK_NOTIFICATIONS
   );
   const [soundEnabled, setSoundEnabled] = React.useState(true);
-  const [tonePreset, setTonePreset] =
-    React.useState<NotificationTonePreset>("chime");
   const seenIdsRef = React.useRef<Set<string> | null>(null);
 
   React.useEffect(() => {
     primeNotificationAudio();
     setSoundEnabled(isNotificationSoundEnabled());
-    setTonePreset(getNotificationTonePreset());
   }, []);
 
   React.useEffect(() => {
@@ -131,22 +123,12 @@ export function NotificationsMenu() {
     setSoundEnabled(next);
     setNotificationSoundEnabled(next);
     if (next) {
-      void playNotificationTone(true, tonePreset);
+      void playNotificationTone(true);
     }
-  };
-
-  const selectTone = (preset: NotificationTonePreset) => {
-    setTonePreset(preset);
-    setNotificationTonePreset(preset);
-    if (!soundEnabled) {
-      setSoundEnabled(true);
-      setNotificationSoundEnabled(true);
-    }
-    void playNotificationTone(true, preset);
   };
 
   const sendTestNotification = async () => {
-    await playNotificationTone(true, tonePreset);
+    await playNotificationTone(true);
     if (user) {
       try {
         const created = await apiRequest<NotificationItem>(
@@ -168,7 +150,7 @@ export function NotificationsMenu() {
     }
     toast({
       title: "Test Notification Alert",
-      description: "Notification ringing tone and toast popup are working.",
+      description: "Crystal Chime notification tone and toast popup are working.",
       variant: "success",
       silent: true,
     });
@@ -219,13 +201,13 @@ export function NotificationsMenu() {
               onClick={toggleSound}
               title={
                 soundEnabled
-                  ? "Mute notification ringing tone"
-                  : "Enable notification ringing tone"
+                  ? "Mute Crystal Chime tone"
+                  : "Enable Crystal Chime tone"
               }
               aria-label={
                 soundEnabled
-                  ? "Mute notification ringing tone"
-                  : "Enable notification ringing tone"
+                  ? "Mute Crystal Chime tone"
+                  : "Enable Crystal Chime tone"
               }
               className="inline-flex items-center gap-1 rounded-md border border-border/80 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
@@ -249,32 +231,8 @@ export function NotificationsMenu() {
           </div>
         </div>
 
-        {/* Selectable ringing tone presets */}
-        <div className="border-t border-border/60 bg-muted/20 px-3.5 py-2">
-          <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Ringing Tone
-          </p>
-          <div className="grid grid-cols-2 gap-1">
-            {NOTIFICATION_TONES.map((tone) => (
-              <button
-                key={tone.id}
-                type="button"
-                onClick={() => selectTone(tone.id)}
-                className={cn(
-                  "rounded-md border px-2 py-1 text-left text-[11px] font-medium transition-colors",
-                  tonePreset === tone.id
-                    ? "border-primary/40 bg-primary/15 text-foreground"
-                    : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground"
-                )}
-              >
-                {tone.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
         <DropdownMenuSeparator className="my-0" />
-        <div className="max-h-64 divide-y divide-border overflow-y-auto">
+        <div className="max-h-72 divide-y divide-border overflow-y-auto">
           {notifications.length === 0 ? (
             <div className="px-3.5 py-6 text-center text-xs text-muted-foreground">
               You are all caught up.
