@@ -7,6 +7,8 @@ export type BackendApplicationStatus =
   | "READY_TO_APPLY"
   | "PENDING_APPROVAL"
   | "APPLYING"
+  | "SUBMITTED"
+  | "CONFIRMED"
   | "APPLIED"
   | "NEEDS_ATTENTION"
   | "UNDER_REVIEW"
@@ -15,6 +17,7 @@ export type BackendApplicationStatus =
   | "REJECTED"
   | "OFFER"
   | "SELECTED"
+  | "WITHDRAWN"
   | "FAILED";
 
 export const APPLICATION_STATUS_META: Record<
@@ -30,6 +33,8 @@ export const APPLICATION_STATUS_META: Record<
   READY_TO_APPLY: { label: "Ready to Apply", variant: "info" },
   PENDING_APPROVAL: { label: "Pending Approval", variant: "warning" },
   APPLYING: { label: "Applying", variant: "info" },
+  SUBMITTED: { label: "Submitted", variant: "success" },
+  CONFIRMED: { label: "Confirmed", variant: "success" },
   APPLIED: { label: "Applied", variant: "success" },
   NEEDS_ATTENTION: { label: "Needs Attention", variant: "warning" },
   UNDER_REVIEW: { label: "Under Review", variant: "secondary" },
@@ -38,6 +43,7 @@ export const APPLICATION_STATUS_META: Record<
   REJECTED: { label: "Rejected", variant: "destructive" },
   OFFER: { label: "Offer", variant: "success" },
   SELECTED: { label: "Selected", variant: "success" },
+  WITHDRAWN: { label: "Withdrawn", variant: "outline" },
   FAILED: { label: "Failed", variant: "destructive" },
 };
 
@@ -48,6 +54,8 @@ export const ALL_APPLICATION_STATUSES: BackendApplicationStatus[] = [
   "READY_TO_APPLY",
   "PENDING_APPROVAL",
   "APPLYING",
+  "SUBMITTED",
+  "CONFIRMED",
   "APPLIED",
   "NEEDS_ATTENTION",
   "UNDER_REVIEW",
@@ -56,6 +64,7 @@ export const ALL_APPLICATION_STATUSES: BackendApplicationStatus[] = [
   "REJECTED",
   "OFFER",
   "SELECTED",
+  "WITHDRAWN",
   "FAILED",
 ];
 

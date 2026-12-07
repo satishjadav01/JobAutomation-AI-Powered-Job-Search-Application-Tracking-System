@@ -57,6 +57,10 @@ type EmailCategoryKey =
   | "APPLICATION_CONFIRMATION"
   | "INTERVIEW_INVITATION"
   | "ASSESSMENT"
+  | "ASSESSMENT_REQUEST"
+  | "SHORTLISTED"
+  | "RECRUITER_FOLLOW_UP"
+  | "ADDITIONAL_INFORMATION"
   | "REJECTION"
   | "OFFER_LETTER"
   | "OTHER";
@@ -80,6 +84,22 @@ const CATEGORY_META: Record<
     label: "Assessment",
     variant: "warning",
   },
+  ASSESSMENT_REQUEST: {
+    label: "Assessment Request",
+    variant: "warning",
+  },
+  SHORTLISTED: {
+    label: "Shortlisted",
+    variant: "success",
+  },
+  RECRUITER_FOLLOW_UP: {
+    label: "Recruiter Follow-Up",
+    variant: "info",
+  },
+  ADDITIONAL_INFORMATION: {
+    label: "Additional Info",
+    variant: "warning",
+  },
   REJECTION: {
     label: "Rejection",
     variant: "destructive",
@@ -97,7 +117,11 @@ const CATEGORY_META: Record<
 const ALL_CATEGORIES: EmailCategoryKey[] = [
   "APPLICATION_CONFIRMATION",
   "INTERVIEW_INVITATION",
+  "SHORTLISTED",
   "ASSESSMENT",
+  "ASSESSMENT_REQUEST",
+  "RECRUITER_FOLLOW_UP",
+  "ADDITIONAL_INFORMATION",
   "REJECTION",
   "OFFER_LETTER",
   "OTHER",
@@ -759,7 +783,10 @@ export function EmailsView() {
                   />
                 ) : (
                   emails.map((item) => {
-                    const meta = CATEGORY_META[item.category];
+                    const meta = CATEGORY_META[item.category] ?? {
+                      label: String(item.category).replace(/_/g, " "),
+                      variant: "outline" as const,
+                    };
                     const isSelected = selectedId === item.id;
 
                     return (
