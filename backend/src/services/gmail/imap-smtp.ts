@@ -116,9 +116,9 @@ function createSmtpTransporter(
     port,
     secure: port === 465,
     requireTLS: port === 587,
-    connectionTimeout: 8_000,
-    greetingTimeout: 8_000,
-    socketTimeout: 10_000,
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 20_000,
     auth: {
       user: gmailAddress,
       pass: appPassword,
@@ -168,10 +168,11 @@ function createImapClient(gmailAddress: string, appPassword: string) {
     host: "imap.gmail.com",
     port: 993,
     secure: true,
+    servername: "imap.gmail.com",
     logger: false,
-    connectionTimeout: 10_000,
-    greetingTimeout: 8_000,
-    socketTimeout: 15_000,
+    connectionTimeout: 20_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 25_000,
     auth: {
       user: gmailAddress,
       pass: appPassword,
@@ -200,13 +201,26 @@ const defaultTransport: AppPasswordTransport = {
     };
 
     try {
-      await Promise.all([
-        verifyImap(),
-        verifySmtpWithFallback(gmailAddress, cleanPassword),
-      ]);
+      await verifyImap();
     } catch (err) {
       if (err instanceof AppError) throw err;
       throw mapGmailAuthError(err, "verify");
+    }
+
+    try {
+      await verifySmtpWithFallback(gmailAddress, cleanPassword);
+    } catch (err) {
+      if (!isTimeoutOrNetworkError(err)) {
+        if (err instanceof AppError) throw err;
+        throw mapGmailAuthError(err, "verify");
+      }
+
+      // IMAP is sufficient for inbox syncing on hosted environments that block
+      // outbound SMTP. Sending will retry ports 465 and 587 when needed.
+      console.warn(
+        "Gmail SMTP verification unavailable; IMAP connection verified:",
+        mapGmailAuthError(err, "verify").message
+      );
     }
   },
 
