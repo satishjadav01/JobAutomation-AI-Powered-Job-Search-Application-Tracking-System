@@ -6,7 +6,7 @@
     "dev": "tsx watch src/server.ts",
     "worker:dev": "tsx watch src/worker.ts",
     "build": "prisma generate && tsc",
-    "start": "node dist/server.js",
+    "start": "npx prisma migrate deploy && node dist/server.js",
     "start:migrate": "prisma migrate deploy && node dist/server.js",
     "worker": "node dist/worker.js",
     "typecheck": "tsc --noEmit",

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { apiRequest, setStoredAuthToken } from "@/lib/api-client";
+import { ApiError, apiRequest, setStoredAuthToken } from "@/lib/api-client";
 
 export interface AuthUser {
   id: string;
@@ -38,8 +38,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const me = await apiRequest<AuthUser>("/auth/me");
       setUser(me);
-    } catch {
-      setUser(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setUser(null);
+      }
     } finally {
       setIsLoading(false);
     }

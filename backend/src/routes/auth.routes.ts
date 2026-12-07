@@ -190,8 +190,14 @@ authRouter.get("/me", requireAuth, async (req, res, next) => {
         email: true,
         fullName: true,
         createdAt: true,
-        profile: true,
-        automationSettings: true,
+        profile: {
+          select: {
+            id: true,
+            headline: true,
+            location: true,
+            targetRole: true,
+          },
+        },
         _count: {
           select: {
             notifications: { where: { isRead: false } },
