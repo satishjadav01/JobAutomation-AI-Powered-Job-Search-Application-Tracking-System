@@ -5,6 +5,7 @@ import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
 import { validate } from "../middleware/validate";
 import { scheduleUserDiscovery } from "../queues/job-discovery.queue";
+import { generateRecommendationsForUser } from "../services/recommendations/recommendation.service";
 import {
   createResumeSchema,
   createSkillSchema,
@@ -87,6 +88,7 @@ profileRouter.put(
         return { user, profile };
       });
 
+      void generateRecommendationsForUser(userId).catch(() => undefined);
       res.json({
         success: true,
         data: result,
@@ -123,6 +125,7 @@ profileRouter.post(
         },
       });
 
+      void generateRecommendationsForUser(userId).catch(() => undefined);
       res.status(201).json({ success: true, data: skill });
     } catch (err) {
       next(err);

@@ -97,6 +97,7 @@ model User {
   gmailConnection    GmailConnection?
   tailoredResumes    TailoredResume[]
   interviews         Interview[]
+  recommendations    JobRecommendation[]
 
   @@index([email])
 }
@@ -216,6 +217,7 @@ model Job {
   jobMatches      JobMatch[]
   applications    Application[]
   tailoredResumes TailoredResume[]
+  recommendations JobRecommendation[]
 
   @@unique([userId, source, externalId])
   @@index([userId, status])
@@ -479,4 +481,30 @@ model Interview {
 
   @@index([userId, createdAt])
   @@index([applicationId])
+}
+
+model JobRecommendation {
+  id            String    @id @default(cuid())
+  userId        String
+  jobId         String
+  resumeId      String?
+  score         Int
+  category      String    @default("BEST_MATCH")
+  explanation   String
+  matchedSkills String[]  @default([])
+  missingSkills String[]  @default([])
+  isSaved       Boolean   @default(false)
+  isDismissed   Boolean   @default(false)
+  clickedAt     DateTime?
+  appliedAt     DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  Job  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, jobId])
+  @@index([userId, score])
+  @@index([userId, category])
+  @@index([userId, isDismissed])
 }

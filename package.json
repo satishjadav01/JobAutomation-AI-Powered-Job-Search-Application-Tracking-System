@@ -7,7 +7,7 @@
     "dev:next": "next dev",
     "dev:backend": "npm --prefix backend run dev",
     "dev:all": "node scripts/dev.mjs",
-    "build": "npx prisma generate --schema=backend/prisma/schema.prisma --no-engine && next build",
+    "build": "npx prisma generate --schema=backend/prisma/schema.prisma && next build",
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit"

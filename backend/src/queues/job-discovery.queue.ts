@@ -13,6 +13,7 @@ import {
 } from "../services/discovery/discovery.service";
 import { executeAutoApplyForJob } from "../services/applications/portal-submitter";
 import { syncGmailMessages } from "../services/gmail/gmail.service";
+import { generateRecommendationsForUser } from "../services/recommendations/recommendation.service";
 
 export interface SchedulerStatus {
   available: boolean;
@@ -68,6 +69,7 @@ const MATCHING_QUEUE_NAME = "job-matching";
 const AUTO_APPLY_QUEUE_NAME = "auto-apply";
 const TRACKING_QUEUE_NAME = "application-tracking";
 const EXPIRATION_QUEUE_NAME = "job-expiration";
+const RECOMMENDATION_QUEUE_NAME = "job-recommendation";
 const GMAIL_QUEUE_NAME = "gmail-sync";
 const DEFAULT_CRON = env.DISCOVERY_CRON || "*/30 * * * *";
 const DEFAULT_GMAIL_CRON = env.GMAIL_SYNC_CRON || "*/5 * * * *";
@@ -96,6 +98,8 @@ let trackingQueue: Queue<TrackingJobPayload> | null = null;
 let trackingWorker: Worker<TrackingJobPayload> | null = null;
 let expirationQueue: Queue<TrackingJobPayload> | null = null;
 let expirationWorker: Worker<TrackingJobPayload> | null = null;
+let recommendationQueue: Queue<TrackingJobPayload> | null = null;
+let recommendationWorker: Worker<TrackingJobPayload> | null = null;
 let gmailSyncQueue: Queue<DiscoveryJobPayload> | null = null;
 let gmailSyncWorker: Worker<DiscoveryJobPayload> | null = null;
 
@@ -445,6 +449,13 @@ export async function initializeDiscoveryScheduler(options?: {
     });
   }
 
+  if (!recommendationQueue) {
+    recommendationQueue = new Queue<TrackingJobPayload>(
+      RECOMMENDATION_QUEUE_NAME,
+      { connection: redisClient }
+    );
+  }
+
   if (startWorker && !discoveryWorker) {
     discoveryWorker = new Worker<DiscoveryJobPayload>(
       QUEUE_NAME,
@@ -469,6 +480,17 @@ export async function initializeDiscoveryScheduler(options?: {
             { userId: job.data.userId },
             {
               jobId: `expire-${job.data.userId}-${minuteBucket}`,
+              removeOnComplete: 50,
+              removeOnFail: 100,
+            }
+          ),
+          recommendationQueue?.add(
+            "refresh-recommendations",
+            { userId: job.data.userId },
+            {
+              jobId: `rec-${job.data.userId}-${minuteBucket}`,
+              attempts: 2,
+              backoff: { type: "exponential", delay: 10_000 },
               removeOnComplete: 50,
               removeOnFail: 100,
             }
@@ -620,6 +642,16 @@ export async function initializeDiscoveryScheduler(options?: {
         });
       },
       { connection: redisClient.duplicate(), concurrency: 1 }
+    );
+  }
+
+  if (startWorker && !recommendationWorker) {
+    recommendationWorker = new Worker<TrackingJobPayload>(
+      RECOMMENDATION_QUEUE_NAME,
+      async (job: BullJob<TrackingJobPayload>) => {
+        await generateRecommendationsForUser(job.data.userId);
+      },
+      { connection: redisClient.duplicate(), concurrency: 2 }
     );
   }
 
@@ -823,12 +855,14 @@ export async function closeDiscoveryQueue(): Promise<void> {
     autoApplyWorker?.close(),
     trackingWorker?.close(),
     expirationWorker?.close(),
+    recommendationWorker?.close(),
     gmailSyncWorker?.close(),
     discoveryQueue?.close(),
     matchingQueue?.close(),
     autoApplyQueue?.close(),
     trackingQueue?.close(),
     expirationQueue?.close(),
+    recommendationQueue?.close(),
     gmailSyncQueue?.close(),
     redisClient?.quit(),
   ]);
@@ -837,12 +871,14 @@ export async function closeDiscoveryQueue(): Promise<void> {
   autoApplyWorker = null;
   trackingWorker = null;
   expirationWorker = null;
+  recommendationWorker = null;
   gmailSyncWorker = null;
   discoveryQueue = null;
   matchingQueue = null;
   autoApplyQueue = null;
   trackingQueue = null;
   expirationQueue = null;
+  recommendationQueue = null;
   gmailSyncQueue = null;
   redisClient = null;
 }

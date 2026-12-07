@@ -6,6 +6,7 @@ import {
   Mail,
   Send,
   Settings,
+  Sparkles,
 } from "lucide-react";
 import type { NavGroup, NavItem } from "@/types/navigation";
 
@@ -24,6 +25,12 @@ export const NAV_GROUPS: NavGroup[] = [
         href: "/jobs",
         icon: Briefcase,
         description: "Discover, organize, and track target roles.",
+      },
+      {
+        title: "Recommendations",
+        href: "/recommendations",
+        icon: Sparkles,
+        description: "AI-ranked job recommendations tailored to your resume & activity.",
       },
       {
         title: "Applications",

@@ -15,6 +15,7 @@ import { resolveResumeAttachment } from "../ai/resume-attachment";
 import { findDuplicateApplication } from "../applications/submission.service";
 import { executeAutoApplyForJob } from "../applications/portal-submitter";
 import { sendAuthorizedRecruiterEmail } from "../gmail/gmail.service";
+import { generateRecommendationsForUser } from "../recommendations/recommendation.service";
 import {
   DEFAULT_USER_PREFERENCES,
   extractPublicRecruiterEmail,
@@ -693,6 +694,8 @@ export async function runJobDiscoveryForUser(
       sourceBreakdown: sourceStatuses as unknown as Prisma.InputJsonValue,
     },
   });
+
+  await generateRecommendationsForUser(userId).catch(() => undefined);
 
   return {
     runId: run.id,
