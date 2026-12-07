@@ -10,7 +10,11 @@ async function main() {
 
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) {
-    console.log("Seed user already exists:", email);
+    await prisma.user.update({
+      where: { id: existing.id },
+      data: { passwordHash },
+    });
+    console.log("Seed user password refreshed:", email);
     return;
   }
 

@@ -5,6 +5,7 @@ import {
   closeDiscoveryQueue,
   initializeDiscoveryScheduler,
 } from "./queues/job-discovery.queue";
+import { hashPassword } from "./lib/password";
 
 const app = createApp();
 
@@ -33,6 +34,43 @@ async function shutdown(signal: string) {
     process.exit(0);
   });
 }
+
+async function ensureDemoAccount() {
+  const email = "alex@jobpilot.ai";
+  const passwordHash = await hashPassword("DemoPass123!");
+  const existing = await prisma.user.findUnique({
+    where: { email },
+    select: { id: true },
+  });
+
+  if (existing) {
+    await prisma.user.update({
+      where: { id: existing.id },
+      data: { passwordHash },
+    });
+  } else {
+    await prisma.user.create({
+      data: {
+        email,
+        passwordHash,
+        fullName: "Alex Morgan",
+        profile: {
+          create: {
+            headline: "Job Seeker",
+            preferredWorkMode: "REMOTE",
+          },
+        },
+        automationSettings: { create: {} },
+      },
+    });
+  }
+
+  console.log(`Demo account ready: ${email}`);
+}
+
+void ensureDemoAccount().catch((err) => {
+  console.error("Failed to ensure demo account:", err);
+});
 
 process.on("unhandledRejection", (reason) => {
   console.error("[Server] Unhandled Promise Rejection:", reason);
