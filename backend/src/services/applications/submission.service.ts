@@ -56,7 +56,10 @@ export async function findDuplicateApplication(
     },
   });
 
-  const targetUrl = params.jobUrl?.trim().toLowerCase();
+  const normalizeUrl = (u?: string | null) =>
+    u ? u.trim().toLowerCase().replace(/\/+$/, "") : null;
+
+  const targetUrl = normalizeUrl(params.jobUrl);
   const targetSig =
     params.companyName && params.jobTitle
       ? `${params.companyName.trim().toLowerCase()}::${params.jobTitle.trim().toLowerCase()}`
@@ -72,7 +75,7 @@ export async function findDuplicateApplication(
       };
     }
 
-    const rowUrl = (row.jobUrl ?? row.job.sourceUrl)?.trim().toLowerCase();
+    const rowUrl = normalizeUrl(row.jobUrl ?? row.job.sourceUrl);
     if (targetUrl && rowUrl && targetUrl === rowUrl) {
       return {
         id: row.id,

@@ -55,6 +55,7 @@ interface JobRecord {
   isSaved: boolean;
   postedAt: string;
   postedWithin24h: boolean;
+  matchLabel?: "Excellent Match" | "Good Match" | "Average Match" | "Low Match" | null;
   company: { name: string };
   jobMatches: { matchScore: number; matchedSkills: string[] }[];
   applications?: { id: string; status: string }[];
@@ -119,6 +120,40 @@ interface ResumeOption {
   isPrimary: boolean;
 }
 
+interface JobSyncLogItem {
+  id: string;
+  trigger: string;
+  status: "RUNNING" | "COMPLETED" | "FAILED";
+  startedAt: string;
+  completedAt: string | null;
+  jobsFetched: number;
+  newJobsInserted: number;
+  duplicatesSkipped: number;
+  errors: string | null;
+}
+
+interface JobSyncStatusPayload {
+  autoSyncEnabled: boolean;
+  timezone: string;
+  cron: string;
+  frequencyLabel: string;
+  lastSyncAt: string | null;
+  nextSyncAt: string | null;
+  scheduler: SchedulerStatus;
+  latestSyncLog: JobSyncLogItem | null;
+  stats: {
+    totalJobsFound: number;
+    newJobsToday: number;
+    matchedJobs: number;
+    appliedJobs: number;
+    applicationsPending?: number;
+    needsAttention?: number;
+    interviews?: number;
+    shortlistedJobs: number;
+    rejectedApplications: number;
+  };
+}
+
 const SKILL_FILTERS = [
   "All",
   "React",
@@ -127,18 +162,35 @@ const SKILL_FILTERS = [
   "TypeScript",
   "JavaScript",
   "MongoDB",
+  "PostgreSQL",
+  "SQL",
   "Express",
+  "HTML",
+  "CSS",
+  "Git",
 ];
 
 const LOCATION_FILTERS = [
   { label: "All Locations", value: "" },
   { label: "Surat, Gujarat", value: "Surat" },
+  { label: "Ahmedabad, Gujarat", value: "Ahmedabad" },
+  { label: "All India", value: "India" },
   { label: "Remote India", value: "Remote India" },
   { label: "Bengaluru", value: "Bengaluru" },
   { label: "Pune", value: "Pune" },
   { label: "Hyderabad", value: "Hyderabad" },
-  { label: "Ahmedabad", value: "Ahmedabad" },
   { label: "Mumbai", value: "Mumbai" },
+];
+
+const ROLE_FILTERS = [
+  { label: "All Roles", value: "" },
+  { label: "React.js Developer", value: "React" },
+  { label: "Next.js Developer", value: "Next.js" },
+  { label: "Node.js Developer", value: "Node.js" },
+  { label: "MERN Stack Developer", value: "MERN" },
+  { label: "Full Stack Developer", value: "Full Stack" },
+  { label: "Frontend Developer", value: "Frontend" },
+  { label: "Junior Software Engineer", value: "Junior Software" },
 ];
 
 export function JobDiscoveryView() {
@@ -148,12 +200,16 @@ export function JobDiscoveryView() {
   const [resumes, setResumes] = React.useState<ResumeOption[]>([]);
   const [discoveryStatus, setDiscoveryStatus] =
     React.useState<DiscoveryStatusPayload | null>(null);
+  const [jobSyncStatus, setJobSyncStatus] =
+    React.useState<JobSyncStatusPayload | null>(null);
+  const [syncHistory, setSyncHistory] = React.useState<JobSyncLogItem[]>([]);
   const [last24HoursCount, setLast24HoursCount] = React.useState(0);
 
   const [loading, setLoading] = React.useState(false);
   const [discovering, setDiscovering] = React.useState(false);
   const [applyingJobId, setApplyingJobId] = React.useState<string | null>(null);
   const [showSources, setShowSources] = React.useState(true);
+  const [showHistory, setShowHistory] = React.useState(false);
   const [showCreate, setShowCreate] = React.useState(false);
 
   const [bannerMessage, setBannerMessage] = React.useState<string | null>(null);
@@ -161,10 +217,12 @@ export function JobDiscoveryView() {
 
   // Filters
   const [search, setSearch] = React.useState("");
+  const [roleFilter, setRoleFilter] = React.useState("");
   const [selectedSkill, setSelectedSkill] = React.useState("All");
   const [locationFilter, setLocationFilter] = React.useState("");
+  const [workModeFilter, setWorkModeFilter] = React.useState("");
   const [maxExperience, setMaxExperience] = React.useState("");
-  const [minSalary, setMinSalary] = React.useState("");
+  const [minMatchFilter, setMinMatchFilter] = React.useState("");
   const [last24hOnly, setLast24hOnly] = React.useState(false);
   const [savedOnly, setSavedOnly] = React.useState(false);
 
@@ -188,10 +246,12 @@ export function JobDiscoveryView() {
     try {
       const params = new URLSearchParams();
       if (search.trim()) params.set("q", search.trim());
+      if (roleFilter) params.set("role", roleFilter);
       if (selectedSkill !== "All") params.set("skills", selectedSkill);
       if (locationFilter) params.set("location", locationFilter);
+      if (workModeFilter) params.set("workMode", workModeFilter);
       if (maxExperience) params.set("maxExperience", maxExperience);
-      if (minSalary) params.set("minSalary", minSalary);
+      if (minMatchFilter) params.set("minMatch", minMatchFilter);
       if (last24hOnly) params.set("last24h", "true");
       if (savedOnly) params.set("savedOnly", "true");
 
@@ -211,10 +271,12 @@ export function JobDiscoveryView() {
   }, [
     user,
     search,
+    roleFilter,
     selectedSkill,
     locationFilter,
+    workModeFilter,
     maxExperience,
-    minSalary,
+    minMatchFilter,
     last24hOnly,
     savedOnly,
   ]);
@@ -222,12 +284,19 @@ export function JobDiscoveryView() {
   const loadMeta = React.useCallback(async () => {
     if (!user) return;
     try {
-      const [statusData, resumeList] = await Promise.all([
-        apiRequest<DiscoveryStatusPayload>("/jobs/discovery/status"),
-        apiRequest<ResumeOption[]>("/profile/resumes"),
-      ]);
+      const [statusData, resumeList, syncStatusData, historyData] =
+        await Promise.all([
+          apiRequest<DiscoveryStatusPayload>("/jobs/discovery/status"),
+          apiRequest<ResumeOption[]>("/profile/resumes"),
+          apiRequest<JobSyncStatusPayload>("/job-sync/status"),
+          apiRequest<{ items: JobSyncLogItem[]; total: number }>(
+            "/job-sync/history?limit=10"
+          ),
+        ]);
       setDiscoveryStatus(statusData);
       setResumes(resumeList);
+      setJobSyncStatus(syncStatusData);
+      setSyncHistory(historyData.items);
     } catch {
       // Non-fatal metadata load
     }
@@ -247,19 +316,19 @@ export function JobDiscoveryView() {
     setError(null);
     setBannerMessage(null);
     try {
-      const res = await apiRequest<DiscoveryRunResponse>("/jobs/discover", {
+      const res = await apiRequest<DiscoveryRunResponse>("/job-sync/start", {
         method: "POST",
         body: JSON.stringify({}),
       });
       setBannerMessage(
-        `Discovery complete: ${res.newJobsInserted} new jobs stored, ${res.duplicatesSkipped} duplicates skipped (${res.last24HoursCount} posted in last 24h).`
+        `Job sync complete: ${res.newJobsInserted} new jobs stored, ${res.duplicatesSkipped} duplicates skipped (${res.last24HoursCount} posted in last 24h).`
       );
       await Promise.all([loadJobs(), loadMeta()]);
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
-          : "Job discovery refresh failed."
+          : "Job synchronization failed."
       );
     } finally {
       setDiscovering(false);
@@ -269,23 +338,27 @@ export function JobDiscoveryView() {
   const handleScheduleToggle = async () => {
     if (!user) return;
     setError(null);
-    const nextEnabled = !(discoveryStatus?.autoDiscoverJobs ?? false);
+    const nextEnabled = !(
+      jobSyncStatus?.autoSyncEnabled ??
+      discoveryStatus?.autoDiscoverJobs ??
+      false
+    );
     try {
-      await apiRequest("/jobs/discovery/schedule", {
+      await apiRequest("/job-sync/toggle", {
         method: "POST",
         body: JSON.stringify({ enabled: nextEnabled }),
       });
       setBannerMessage(
         nextEnabled
-          ? "Hourly BullMQ job discovery scheduled (0 * * * *)."
-          : "Hourly BullMQ job discovery paused."
+          ? "Automatic 30-minute job sync enabled (*/30 * * * *)."
+          : "Automatic 30-minute job sync paused."
       );
       await loadMeta();
     } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
-          : "Unable to update hourly BullMQ schedule."
+          : "Unable to update automatic 30-minute sync schedule."
       );
     }
   };
@@ -413,12 +486,12 @@ export function JobDiscoveryView() {
                 {discovering ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Refreshing...
+                    Syncing...
                   </>
                 ) : (
                   <>
                     <RefreshCw className="h-4 w-4" />
-                    Manual Refresh
+                    Manual Sync Now
                   </>
                 )}
               </Button>
@@ -470,34 +543,130 @@ export function JobDiscoveryView() {
         />
       ) : (
         <>
+          {/* Dashboard Statistics */}
+          {jobSyncStatus?.stats ? (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  label: "Total Jobs Found",
+                  value: jobSyncStatus.stats.totalJobsFound,
+                },
+                {
+                  label: "New Jobs Today",
+                  value: jobSyncStatus.stats.newJobsToday,
+                },
+                {
+                  label: "Matched Jobs",
+                  value: jobSyncStatus.stats.matchedJobs,
+                },
+                {
+                  label: "Applications Submitted",
+                  value: jobSyncStatus.stats.appliedJobs,
+                },
+                {
+                  label: "Applications Pending",
+                  value: jobSyncStatus.stats.applicationsPending ?? 0,
+                },
+                {
+                  label: "Needs Attention",
+                  value: jobSyncStatus.stats.needsAttention ?? 0,
+                },
+                {
+                  label: "Interviews",
+                  value: jobSyncStatus.stats.interviews ?? 0,
+                },
+                {
+                  label: "Rejections",
+                  value: jobSyncStatus.stats.rejectedApplications,
+                },
+              ].map((stat) => (
+                <Card key={stat.label}>
+                  <CardContent className="p-4">
+                    <p className="text-xs text-muted-foreground">
+                      {stat.label}
+                    </p>
+                    <p className="mt-1 text-2xl font-bold text-foreground">
+                      {stat.value}
+                    </p>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          ) : null}
+
           {/* Preferences & Sources / BullMQ Scheduler Status */}
           <Card>
             <CardHeader className="flex flex-col gap-3 space-y-0 pb-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <CardTitle className="text-base">
-                    Discovery Preferences & Integrations
+                    Automatic 30-Min Job Sync & Integrations
                   </CardTitle>
                   <Badge variant="outline">1.5+ yrs exp</Badge>
-                  <Badge variant="outline">₹3–4 LPA</Badge>
-                  <Badge variant="outline">Surat · Remote India · India</Badge>
+                  <Badge variant="outline">
+                    Surat · Ahmedabad · All India · Remote/Hybrid/Onsite
+                  </Badge>
                 </div>
-                <CardDescription>
-                  Unavailable APIs or schedulers are surfaced transparently with
-                  zero fake listings.
+                <CardDescription className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span>
+                    Last Sync:{" "}
+                    {jobSyncStatus?.lastSyncAt
+                      ? new Date(jobSyncStatus.lastSyncAt).toLocaleString(
+                          "en-IN",
+                          {
+                            timeZone: jobSyncStatus.timezone ?? "Asia/Kolkata",
+                            day: "2-digit",
+                            month: "short",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          }
+                        )
+                      : "Not synced yet"}
+                  </span>
+                  <span>
+                    Next Sync:{" "}
+                    {jobSyncStatus?.nextSyncAt
+                      ? new Date(jobSyncStatus.nextSyncAt).toLocaleString(
+                          "en-IN",
+                          {
+                            timeZone: jobSyncStatus.timezone ?? "Asia/Kolkata",
+                            day: "2-digit",
+                            month: "short",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          }
+                        )
+                      : jobSyncStatus?.autoSyncEnabled
+                      ? "Scheduled every 30 min"
+                      : "Paused"}
+                  </span>
                 </CardDescription>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
+                  variant={
+                    (jobSyncStatus?.autoSyncEnabled ??
+                      discoveryStatus?.autoDiscoverJobs)
+                      ? "default"
+                      : "outline"
+                  }
                   onClick={() => void handleScheduleToggle()}
                 >
                   <CalendarClock className="h-3.5 w-3.5" />
-                  {discoveryStatus?.autoDiscoverJobs
-                    ? "Disable Hourly Schedule"
-                    : "Enable Hourly Schedule"}
+                  {(jobSyncStatus?.autoSyncEnabled ??
+                    discoveryStatus?.autoDiscoverJobs)
+                    ? "Auto Sync: ON"
+                    : "Auto Sync: OFF"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setShowHistory((v) => !v)}
+                >
+                  {showHistory ? "Hide Sync History" : "Sync History"}
                 </Button>
                 <Button
                   type="button"
@@ -509,6 +678,65 @@ export function JobDiscoveryView() {
                 </Button>
               </div>
             </CardHeader>
+
+            {showHistory ? (
+              <CardContent className="border-t pt-4">
+                <p className="mb-2 text-xs font-semibold text-foreground">
+                  Recent Sync History (JobSyncLog)
+                </p>
+                {syncHistory.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    No sync runs recorded yet. Click Manual Sync Now to run the
+                    first sync.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {syncHistory.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge
+                            variant={
+                              item.status === "COMPLETED"
+                                ? "success"
+                                : item.status === "FAILED"
+                                ? "destructive"
+                                : "secondary"
+                            }
+                            className="text-[10px]"
+                          >
+                            {item.status}
+                          </Badge>
+                          <span className="font-medium text-foreground">
+                            {item.trigger}
+                          </span>
+                          <span className="text-muted-foreground">
+                            {new Date(item.startedAt).toLocaleString("en-IN", {
+                              day: "2-digit",
+                              month: "short",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 text-muted-foreground">
+                          <span>Fetched: {item.jobsFetched}</span>
+                          <span>New: {item.newJobsInserted}</span>
+                          <span>Duplicates: {item.duplicatesSkipped}</span>
+                          {item.errors ? (
+                            <span className="text-destructive">
+                              {item.errors}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            ) : null}
 
             {showSources && discoveryStatus ? (
               <CardContent className="space-y-4 pt-1">
@@ -678,7 +906,7 @@ export function JobDiscoveryView() {
           {/* Multi-Criteria Filters */}
           <Card>
             <CardContent className="space-y-4 p-4">
-              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-5">
+              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-7">
                 <div className="relative lg:col-span-2">
                   <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
@@ -689,6 +917,19 @@ export function JobDiscoveryView() {
                     className="pl-8"
                   />
                 </div>
+
+                <select
+                  aria-label="Filter by role"
+                  value={roleFilter}
+                  onChange={(e) => setRoleFilter(e.target.value)}
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                >
+                  {ROLE_FILTERS.map((role) => (
+                    <option key={role.label} value={role.value}>
+                      {role.label}
+                    </option>
+                  ))}
+                </select>
 
                 <select
                   aria-label="Filter by location"
@@ -704,6 +945,18 @@ export function JobDiscoveryView() {
                 </select>
 
                 <select
+                  aria-label="Filter by work mode"
+                  value={workModeFilter}
+                  onChange={(e) => setWorkModeFilter(e.target.value)}
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                >
+                  <option value="">All Work Modes</option>
+                  <option value="REMOTE">Remote</option>
+                  <option value="HYBRID">Hybrid</option>
+                  <option value="ONSITE">Onsite</option>
+                </select>
+
+                <select
                   aria-label="Filter by max experience"
                   value={maxExperience}
                   onChange={(e) => setMaxExperience(e.target.value)}
@@ -716,15 +969,15 @@ export function JobDiscoveryView() {
                 </select>
 
                 <select
-                  aria-label="Filter by minimum salary"
-                  value={minSalary}
-                  onChange={(e) => setMinSalary(e.target.value)}
+                  aria-label="Filter by minimum match percentage"
+                  value={minMatchFilter}
+                  onChange={(e) => setMinMatchFilter(e.target.value)}
                   className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
                 >
-                  <option value="">All Salaries</option>
-                  <option value="300000">₹3 LPA+</option>
-                  <option value="400000">₹4 LPA+</option>
-                  <option value="600000">₹6 LPA+</option>
+                  <option value="">All Match %</option>
+                  <option value="90">90–100% (Excellent)</option>
+                  <option value="75">75%+ (Good & Above)</option>
+                  <option value="50">50%+ (Average & Above)</option>
                 </select>
               </div>
 
@@ -821,7 +1074,19 @@ export function JobDiscoveryView() {
                             </Badge>
                           ) : null}
                           <Badge variant="secondary">{job.source}</Badge>
-                          <Badge variant="outline">{match}% match</Badge>
+                          <Badge
+                            variant={
+                              match >= 90
+                                ? "success"
+                                : match >= 75
+                                ? "default"
+                                : match >= 50
+                                ? "secondary"
+                                : "outline"
+                            }
+                          >
+                            {match}%{job.matchLabel ? ` · ${job.matchLabel}` : " match"}
+                          </Badge>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">

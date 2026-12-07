@@ -80,6 +80,42 @@ export function classifyEmployerEmail(params: {
   }
 
   if (
+    /shortlisted|moved to the next round|selected for further|profile has been shortlisted/i.test(
+      text
+    )
+  ) {
+    return {
+      category: EmailCategory.SHORTLISTED,
+      targetStatus: ApplicationStatus.SHORTLISTED,
+      employerResponseSummary: "Application shortlisted",
+    };
+  }
+
+  if (
+    /additional information|please share your|could you provide|updated resume|expected ctc|current ctc|notice period/i.test(
+      text
+    )
+  ) {
+    return {
+      category: EmailCategory.ADDITIONAL_INFORMATION,
+      targetStatus: ApplicationStatus.UNDER_REVIEW,
+      employerResponseSummary: "Recruiter requested additional information",
+    };
+  }
+
+  if (
+    /follow up|following up|checking in on your application|status update/i.test(
+      text
+    )
+  ) {
+    return {
+      category: EmailCategory.RECRUITER_FOLLOW_UP,
+      targetStatus: ApplicationStatus.UNDER_REVIEW,
+      employerResponseSummary: "Recruiter follow-up received",
+    };
+  }
+
+  if (
     /thank you for applying|thanks for applying|application received|we have received your application|application confirmation|thank you for your interest in|successfully submitted your application/i.test(
       text
     )
@@ -251,6 +287,36 @@ export function generateSuggestedReply(params: {
         params.candidateName,
       ].join("\n");
 
+    case EmailCategory.SHORTLISTED:
+      return [
+        `Hi Hiring Team,`,
+        ``,
+        `Thank you for shortlisting my profile for the ${role} position at ${company}. I am excited to move forward and look forward to the next steps.`,
+        ``,
+        `Best regards,`,
+        params.candidateName,
+      ].join("\n");
+
+    case EmailCategory.ADDITIONAL_INFORMATION:
+      return [
+        `Hi Hiring Team,`,
+        ``,
+        `Thank you for reaching out regarding the ${role} position at ${company}. Please find the requested details below and let me know if anything else is needed.`,
+        ``,
+        `Best regards,`,
+        params.candidateName,
+      ].join("\n");
+
+    case EmailCategory.RECRUITER_FOLLOW_UP:
+      return [
+        `Hi Hiring Team,`,
+        ``,
+        `Thank you for following up on my application for ${role} at ${company}. I remain very interested in the role and am happy to connect at your convenience.`,
+        ``,
+        `Best regards,`,
+        params.candidateName,
+      ].join("\n");
+
     case EmailCategory.REJECTION:
       return [
         `Hi Hiring Team,`,
@@ -271,4 +337,47 @@ export function generateSuggestedReply(params: {
         params.candidateName,
       ].join("\n");
   }
+}
+
+export interface ExtractedInterviewDetails {
+  interviewDate: string | null;
+  interviewTime: string | null;
+  timezone: string;
+  interviewType: string | null;
+  meetingLink: string | null;
+  recruiterName: string | null;
+  recruiterEmail: string | null;
+}
+
+export function extractInterviewDetails(params: {
+  subject: string;
+  body: string;
+  sender: string;
+}): ExtractedInterviewDetails {
+  const full = `${params.subject}\n${params.body}`;
+  const linkMatch = full.match(
+    /https?:\/\/[^\s"'<>]*(?:meet\.google\.com|zoom\.us|teams\.microsoft\.com|calendly\.com)[^\s"'<>]*/i
+  );
+  const dateMatch = full.match(
+    /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{2,4}|(?:Monday|Tuesday|Wednesday|Thursday|Friday))\b/i
+  );
+  const timeMatch = full.match(/\b\d{1,2}(?::\d{2})?\s*(?:AM|PM)\b/i);
+  const tzMatch = full.match(/\b(IST|UTC|PST|EST|GMT|Asia\/Kolkata)\b/i);
+  const emailMatch = params.sender.match(/([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i);
+  const nameMatch = params.sender.match(/^([^<]+)</);
+
+  let interviewType: string | null = null;
+  if (/technical/i.test(full)) interviewType = "Technical Interview";
+  else if (/hr|screen/i.test(full)) interviewType = "HR / Screening";
+  else if (/final|manager/i.test(full)) interviewType = "Hiring Manager / Final";
+
+  return {
+    interviewDate: dateMatch?.[0] ?? null,
+    interviewTime: timeMatch?.[0] ?? null,
+    timezone: tzMatch?.[1] ?? "Asia/Kolkata",
+    interviewType,
+    meetingLink: linkMatch?.[0] ?? null,
+    recruiterName: nameMatch?.[1]?.trim() || null,
+    recruiterEmail: emailMatch?.[1] ?? null,
+  };
 }

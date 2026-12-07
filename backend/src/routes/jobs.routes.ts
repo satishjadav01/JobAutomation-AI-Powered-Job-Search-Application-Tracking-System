@@ -19,6 +19,7 @@ import {
 } from "../schemas/job.schema";
 import { runJobDiscoveryForUser } from "../services/discovery/discovery.service";
 import {
+  classifyMatchScore,
   DEFAULT_USER_PREFERENCES,
   isPostedWithinLast24Hours,
 } from "../services/discovery/matcher";
@@ -27,6 +28,29 @@ import type { SourceStatus } from "../services/discovery/sources";
 export const jobsRouter = Router();
 
 jobsRouter.use(requireAuth);
+
+jobsRouter.post(
+  "/sync",
+  validate({ body: discoverJobsSchema.optional() }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const body =
+        (req.validated?.body as z.infer<typeof discoverJobsSchema> | undefined) ??
+        {};
+      const [summary, scheduler] = await Promise.all([
+        runJobDiscoveryForUser(userId, {
+          triggerType: "MANUAL",
+          customBoards: body.customBoards,
+        }),
+        getSchedulerStatus(),
+      ]);
+      res.json({ success: true, data: { ...summary, scheduler } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 function buildDefaultSourceStatuses(): SourceStatus[] {
   return [
@@ -228,10 +252,12 @@ jobsRouter.get(
       const userId = req.user!.id;
       const {
         q,
+        role,
         skills,
         location,
         maxExperience,
         minSalary,
+        minMatch,
         last24h,
         workMode,
         status,
@@ -251,6 +277,23 @@ jobsRouter.get(
             { description: { contains: q, mode: "insensitive" } },
             { company: { name: { contains: q, mode: "insensitive" } } },
           ],
+        });
+      }
+
+      if (role) {
+        andConditions.push({
+          title: { contains: role, mode: "insensitive" },
+        });
+      }
+
+      if (minMatch !== undefined) {
+        andConditions.push({
+          jobMatches: {
+            some: {
+              userId,
+              matchScore: { gte: minMatch },
+            },
+          },
         });
       }
 
@@ -342,10 +385,14 @@ jobsRouter.get(
         }),
       ]);
 
-      const items = rawItems.map((job) => ({
-        ...job,
-        postedWithin24h: isPostedWithinLast24Hours(job.postedAt),
-      }));
+      const items = rawItems.map((job) => {
+        const score = job.jobMatches[0]?.matchScore ?? null;
+        return {
+          ...job,
+          matchLabel: score !== null ? classifyMatchScore(score) : null,
+          postedWithin24h: isPostedWithinLast24Hours(job.postedAt),
+        };
+      });
 
       res.json({
         success: true,
@@ -353,6 +400,82 @@ jobsRouter.get(
           items,
           total,
           last24HoursCount,
+          limit,
+          offset,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+jobsRouter.get(
+  "/matched",
+  validate({ query: listJobsQuerySchema }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { minMatch, role, location, workMode, maxExperience, limit, offset } =
+        req.validated!.query as z.infer<typeof listJobsQuerySchema>;
+
+      const minScore = minMatch ?? 50;
+      const where: Prisma.JobMatchWhereInput = {
+        userId,
+        matchScore: { gte: minScore },
+        job: {
+          ...(role ? { title: { contains: role, mode: "insensitive" } } : {}),
+          ...(location
+            ? { location: { contains: location, mode: "insensitive" } }
+            : {}),
+          ...(workMode ? { workMode } : {}),
+          ...(maxExperience !== undefined
+            ? {
+                OR: [
+                  { experienceMinYears: null },
+                  { experienceMinYears: { lte: maxExperience } },
+                ],
+              }
+            : {}),
+        },
+      };
+
+      const [matches, total] = await Promise.all([
+        prisma.jobMatch.findMany({
+          where,
+          include: {
+            job: {
+              include: {
+                company: true,
+                applications: {
+                  where: { userId },
+                  select: { id: true, status: true },
+                  take: 1,
+                },
+              },
+            },
+          },
+          orderBy: [{ matchScore: "desc" }, { job: { postedAt: "desc" } }],
+          take: limit,
+          skip: offset,
+        }),
+        prisma.jobMatch.count({ where }),
+      ]);
+
+      const items = matches.map((m) => ({
+        ...m.job,
+        matchScore: m.matchScore,
+        matchLabel: classifyMatchScore(m.matchScore),
+        matchedSkills: m.matchedSkills,
+        missingSkills: m.missingSkills,
+        postedWithin24h: isPostedWithinLast24Hours(m.job.postedAt),
+      }));
+
+      res.json({
+        success: true,
+        data: {
+          items,
+          total,
           limit,
           offset,
         },
@@ -384,10 +507,12 @@ jobsRouter.get(
         throw new NotFoundError("Job not found");
       }
 
+      const score = job.jobMatches[0]?.matchScore ?? null;
       res.json({
         success: true,
         data: {
           ...job,
+          matchLabel: score !== null ? classifyMatchScore(score) : null,
           postedWithin24h: isPostedWithinLast24Hours(job.postedAt),
         },
       });

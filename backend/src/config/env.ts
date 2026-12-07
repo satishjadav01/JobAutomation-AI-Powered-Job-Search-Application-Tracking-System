@@ -21,7 +21,7 @@ const envSchema = z.object({
   ADZUNA_APP_ID: z.string().optional(),
   ADZUNA_APP_KEY: z.string().optional(),
   RAPIDAPI_KEY: z.string().optional(),
-  DISCOVERY_CRON: z.string().default("0 * * * *"),
+  DISCOVERY_CRON: z.string().default("*/30 * * * *"),
   GMAIL_SYNC_CRON: z.string().default("*/5 * * * *"),
   APP_TIMEZONE: z.string().default("Asia/Kolkata"),
   SEPARATE_WORKER: z.enum(["true", "false"]).optional(),

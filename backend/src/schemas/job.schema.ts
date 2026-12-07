@@ -10,6 +10,7 @@ const optionalUrl = z
 
 export const listJobsQuerySchema = z.object({
   q: z.string().trim().optional(),
+  role: z.string().trim().optional(),
   skills: z
     .string()
     .trim()
@@ -25,6 +26,7 @@ export const listJobsQuerySchema = z.object({
   location: z.string().trim().optional(),
   maxExperience: z.coerce.number().min(0).max(30).optional(),
   minSalary: z.coerce.number().int().nonnegative().optional(),
+  minMatch: z.coerce.number().int().min(0).max(100).optional(),
   last24h: z
     .enum(["true", "false"])
     .transform((v) => v === "true")

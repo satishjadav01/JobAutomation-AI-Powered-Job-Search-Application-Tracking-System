@@ -15,20 +15,23 @@ export const DEFAULT_USER_PREFERENCES: UserDiscoveryPreferences = {
     "Node.js Developer",
     "MERN Stack Developer",
     "Full Stack Developer",
+    "Junior Software Engineer",
   ],
   skills: [
     "React",
+    "React.js",
     "Next.js",
     "Node.js",
     "TypeScript",
     "JavaScript",
     "MongoDB",
     "Express",
+    "SQL",
     "PostgreSQL",
-    "Tailwind CSS",
-    "Redux",
     "HTML",
     "CSS",
+    "Git",
+    "GitHub",
   ],
   experienceYears: 1.5,
   locations: [
@@ -67,6 +70,8 @@ const ROLE_KEYWORDS = [
   "web developer",
   "ui engineer",
   "software engineer",
+  "junior software",
+  "junior developer",
   "sde",
 ];
 
@@ -78,6 +83,7 @@ const SKILL_CATALOG = [
   "JavaScript",
   "MongoDB",
   "Express",
+  "SQL",
   "PostgreSQL",
   "Tailwind CSS",
   "Redux",
@@ -86,6 +92,7 @@ const SKILL_CATALOG = [
   "Docker",
   "AWS",
   "Git",
+  "GitHub",
   "HTML",
   "CSS",
 ];
@@ -244,6 +251,37 @@ export function isRelevantRoleAndLocation(params: {
   return isIndiaOrRemote;
 }
 
+export type MatchClassification =
+  | "Excellent Match"
+  | "Good Match"
+  | "Average Match"
+  | "Low Match";
+
+export function classifyMatchScore(score: number): MatchClassification {
+  if (score >= 90) return "Excellent Match";
+  if (score >= 75) return "Good Match";
+  if (score >= 60) return "Average Match";
+  return "Low Match";
+}
+
+export interface MatchWeightConfig {
+  requiredSkills: number;
+  experience: number;
+  titleRelevance: number;
+  locationWorkMode: number;
+  salary: number;
+  preferredSkills: number;
+}
+
+export const DEFAULT_MATCH_WEIGHTS: MatchWeightConfig = {
+  requiredSkills: 35,
+  experience: 25,
+  titleRelevance: 15,
+  locationWorkMode: 10,
+  salary: 10,
+  preferredSkills: 5,
+};
+
 export function scoreDiscoveredJob(params: {
   title: string;
   location: string;
@@ -252,28 +290,26 @@ export function scoreDiscoveredJob(params: {
   experienceMinYears: number | null;
   salaryMin?: number;
   salaryMax?: number;
+  minMatchScore?: number;
+  weights?: Partial<MatchWeightConfig>;
   preferences?: UserDiscoveryPreferences;
 }): {
   matchScore: number;
   matchedSkills: string[];
   missingSkills: string[];
+  experienceCompatible: boolean;
+  matchExplanation: string;
+  eligible: boolean;
 } {
   const prefs = params.preferences ?? DEFAULT_USER_PREFERENCES;
+  const w: MatchWeightConfig = {
+    ...DEFAULT_MATCH_WEIGHTS,
+    ...params.weights,
+  };
   const titleLower = params.title.toLowerCase();
   const locLower = params.location.toLowerCase();
 
-  let score = 45;
-
-  if (
-    /react|next\.?js|frontend|front-end|node\.?js|mern|full[- ]?stack/i.test(
-      titleLower
-    )
-  ) {
-    score += 22;
-  } else {
-    score += 10;
-  }
-
+  // 1. Required skills (35%) & Preferred skills (5%)
   const jobSkillsLower = new Set(params.skills.map((s) => s.toLowerCase()));
   const matchedSkills = prefs.skills.filter((s) =>
     jobSkillsLower.has(s.toLowerCase())
@@ -282,38 +318,78 @@ export function scoreDiscoveredJob(params: {
     .slice(0, 6)
     .filter((s) => !jobSkillsLower.has(s.toLowerCase()));
 
-  score += Math.min(20, matchedSkills.length * 4);
+  const skillRatio =
+    params.skills.length > 0
+      ? Math.min(1, matchedSkills.length / Math.max(1, Math.min(4, params.skills.length)))
+      : 0.5;
+  const requiredSkillsPts = Math.round(w.requiredSkills * skillRatio);
+  const preferredSkillsPts =
+    matchedSkills.length >= 2 ? w.preferredSkills : matchedSkills.length === 1 ? Math.round(w.preferredSkills * 0.5) : 0;
 
-  if (locLower.includes("surat")) {
-    score += 12;
-  } else if (
-    locLower.includes("india") ||
-    params.workMode === "REMOTE"
-  ) {
-    score += 10;
-  } else {
-    score += 6;
-  }
-
+  // 2. Experience compatibility (25%)
+  let experienceCompatible = true;
+  let experiencePts = Math.round(w.experience * 0.85);
   if (params.experienceMinYears !== null) {
     if (params.experienceMinYears <= prefs.experienceYears + 0.5) {
-      score += 8;
-    } else if (params.experienceMinYears >= 4) {
-      score -= 12;
+      experiencePts = w.experience;
+      experienceCompatible = true;
+    } else if (params.experienceMinYears <= prefs.experienceYears + 1.5) {
+      experiencePts = Math.round(w.experience * 0.6);
+      experienceCompatible = true;
+    } else {
+      experiencePts = 0;
+      experienceCompatible = false;
     }
   }
 
-  if (
-    params.salaryMax !== undefined &&
-    params.salaryMax >= prefs.expectedSalaryMinInr
-  ) {
-    score += 5;
+  // 3. Job title relevance (15%)
+  const titlePts =
+    /react|next\.?js|frontend|front-end|node\.?js|mern|full[- ]?stack|junior software/i.test(
+      titleLower
+    )
+      ? w.titleRelevance
+      : /software|engineer|developer/i.test(titleLower)
+        ? Math.round(w.titleRelevance * 0.65)
+        : Math.round(w.titleRelevance * 0.25);
+
+  // 4. Location & Work mode (10%)
+  const locationPts =
+    locLower.includes("surat") || locLower.includes("ahmedabad")
+      ? w.locationWorkMode
+      : locLower.includes("india") || params.workMode === "REMOTE"
+        ? Math.round(w.locationWorkMode * 0.9)
+        : Math.round(w.locationWorkMode * 0.5);
+
+  // 5. Salary compatibility (10%)
+  let salaryPts = Math.round(w.salary * 0.6);
+  if (params.salaryMax !== undefined) {
+    salaryPts =
+      params.salaryMax >= prefs.expectedSalaryMinInr
+        ? w.salary
+        : Math.round(w.salary * 0.3);
   }
 
+  const rawScore =
+    requiredSkillsPts +
+    experiencePts +
+    titlePts +
+    locationPts +
+    salaryPts +
+    preferredSkillsPts;
+
+  const matchScore = Math.max(20, Math.min(99, rawScore));
+  const threshold = params.minMatchScore ?? 75;
+  const eligible = matchScore >= threshold && experienceCompatible;
+
+  const matchExplanation = `${matchedSkills.length} matched skills (${requiredSkillsPts + preferredSkillsPts}/${w.requiredSkills + w.preferredSkills} pts), experience ${experienceCompatible ? "compatible" : "above target"} (${experiencePts}/${w.experience} pts), title (${titlePts}/${w.titleRelevance} pts), location/mode (${locationPts}/${w.locationWorkMode} pts).`;
+
   return {
-    matchScore: Math.max(25, Math.min(99, score)),
+    matchScore,
     matchedSkills,
     missingSkills,
+    experienceCompatible,
+    matchExplanation,
+    eligible,
   };
 }
 

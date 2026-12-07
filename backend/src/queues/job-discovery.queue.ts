@@ -11,6 +11,7 @@ import {
   runJobDiscoveryForUser,
   type DiscoveryOptions,
 } from "../services/discovery/discovery.service";
+import { executeAutoApplyForJob } from "../services/applications/portal-submitter";
 import { syncGmailMessages } from "../services/gmail/gmail.service";
 
 export interface SchedulerStatus {
@@ -63,14 +64,38 @@ export interface SchedulerQueueAdapter {
 }
 
 const QUEUE_NAME = "job-discovery";
+const MATCHING_QUEUE_NAME = "job-matching";
+const AUTO_APPLY_QUEUE_NAME = "auto-apply";
+const TRACKING_QUEUE_NAME = "application-tracking";
+const EXPIRATION_QUEUE_NAME = "job-expiration";
 const GMAIL_QUEUE_NAME = "gmail-sync";
-const DEFAULT_CRON = env.DISCOVERY_CRON || "0 * * * *";
+const DEFAULT_CRON = env.DISCOVERY_CRON || "*/30 * * * *";
 const DEFAULT_GMAIL_CRON = env.GMAIL_SYNC_CRON || "*/5 * * * *";
 const DEFAULT_TIMEZONE = normalizeTimezone(env.APP_TIMEZONE, "Asia/Kolkata");
+
+interface AutoApplyJobPayload {
+  userId: string;
+  jobId: string;
+  matchScore: number;
+  matchedSkills: string[];
+  missingSkills: string[];
+}
+
+interface TrackingJobPayload {
+  userId: string;
+}
 
 let redisClient: IORedis | null = null;
 let discoveryQueue: Queue<DiscoveryJobPayload> | null = null;
 let discoveryWorker: Worker<DiscoveryJobPayload> | null = null;
+let matchingQueue: Queue<DiscoveryJobPayload> | null = null;
+let matchingWorker: Worker<DiscoveryJobPayload> | null = null;
+let autoApplyQueue: Queue<AutoApplyJobPayload> | null = null;
+let autoApplyWorker: Worker<AutoApplyJobPayload> | null = null;
+let trackingQueue: Queue<TrackingJobPayload> | null = null;
+let trackingWorker: Worker<TrackingJobPayload> | null = null;
+let expirationQueue: Queue<TrackingJobPayload> | null = null;
+let expirationWorker: Worker<TrackingJobPayload> | null = null;
 let gmailSyncQueue: Queue<DiscoveryJobPayload> | null = null;
 let gmailSyncWorker: Worker<DiscoveryJobPayload> | null = null;
 
@@ -396,6 +421,30 @@ export async function initializeDiscoveryScheduler(options?: {
     });
   }
 
+  if (!matchingQueue) {
+    matchingQueue = new Queue<DiscoveryJobPayload>(MATCHING_QUEUE_NAME, {
+      connection: redisClient,
+    });
+  }
+
+  if (!autoApplyQueue) {
+    autoApplyQueue = new Queue<AutoApplyJobPayload>(AUTO_APPLY_QUEUE_NAME, {
+      connection: redisClient,
+    });
+  }
+
+  if (!trackingQueue) {
+    trackingQueue = new Queue<TrackingJobPayload>(TRACKING_QUEUE_NAME, {
+      connection: redisClient,
+    });
+  }
+
+  if (!expirationQueue) {
+    expirationQueue = new Queue<TrackingJobPayload>(EXPIRATION_QUEUE_NAME, {
+      connection: redisClient,
+    });
+  }
+
   if (startWorker && !discoveryWorker) {
     discoveryWorker = new Worker<DiscoveryJobPayload>(
       QUEUE_NAME,
@@ -462,6 +511,95 @@ export async function initializeDiscoveryScheduler(options?: {
         })
         .catch(() => undefined);
     });
+  }
+
+  if (startWorker && !matchingWorker) {
+    matchingWorker = new Worker<DiscoveryJobPayload>(
+      MATCHING_QUEUE_NAME,
+      async (job: BullJob<DiscoveryJobPayload>) => {
+        const matches = await prisma.jobMatch.findMany({
+          where: { userId: job.data.userId, matchScore: { gte: 75 } },
+          include: { job: true },
+          orderBy: { matchScore: "desc" },
+          take: 25,
+        });
+        for (const m of matches) {
+          if (autoApplyQueue) {
+            await autoApplyQueue.add(
+              "auto-apply-job",
+              {
+                userId: job.data.userId,
+                jobId: m.jobId,
+                matchScore: m.matchScore,
+                matchedSkills: m.matchedSkills,
+                missingSkills: m.missingSkills,
+              },
+              {
+                jobId: `auto-apply-${job.data.userId}-${m.jobId}`,
+                attempts: 3,
+                backoff: { type: "exponential", delay: 30_000 },
+                removeOnComplete: 50,
+                removeOnFail: 100,
+              }
+            );
+          }
+        }
+      },
+      { connection: redisClient.duplicate(), concurrency: 1 }
+    );
+  }
+
+  if (startWorker && !autoApplyWorker) {
+    autoApplyWorker = new Worker<AutoApplyJobPayload>(
+      AUTO_APPLY_QUEUE_NAME,
+      async (job: BullJob<AutoApplyJobPayload>) => {
+        await executeAutoApplyForJob(job.data);
+      },
+      {
+        connection: redisClient.duplicate(),
+        concurrency: 1,
+        limiter: { max: 5, duration: 60_000 },
+      }
+    );
+  }
+
+  if (startWorker && !trackingWorker) {
+    trackingWorker = new Worker<TrackingJobPayload>(
+      TRACKING_QUEUE_NAME,
+      async (job: BullJob<TrackingJobPayload>) => {
+        const staleCutoff = new Date(Date.now() - 15 * 60_000);
+        await prisma.application.updateMany({
+          where: {
+            userId: job.data.userId,
+            status: "APPLYING",
+            updatedAt: { lt: staleCutoff },
+          },
+          data: {
+            status: "NEEDS_ATTENTION",
+            failureReason: "Auto-apply worker timed out; marked Needs Attention.",
+          },
+        });
+      },
+      { connection: redisClient.duplicate(), concurrency: 1 }
+    );
+  }
+
+  if (startWorker && !expirationWorker) {
+    expirationWorker = new Worker<TrackingJobPayload>(
+      EXPIRATION_QUEUE_NAME,
+      async (job: BullJob<TrackingJobPayload>) => {
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        await prisma.job.updateMany({
+          where: {
+            userId: job.data.userId,
+            isExpired: false,
+            postedAt: { lt: thirtyDaysAgo },
+          },
+          data: { isExpired: true },
+        });
+      },
+      { connection: redisClient.duplicate(), concurrency: 1 }
+    );
   }
 
   const [syncedDiscovery, syncedGmail] = await Promise.all([
@@ -628,17 +766,62 @@ export async function scheduleUserGmailSync(
   }
 }
 
+export async function triggerStartupSyncForEnabledUsers(): Promise<number> {
+  if (!discoveryQueue) return 0;
+
+  const enabledUsers = await prisma.automationSetting.findMany({
+    where: { autoDiscoverJobs: true },
+    select: { userId: true },
+  });
+
+  const minuteBucket = Math.floor(Date.now() / 60_000);
+  let enqueued = 0;
+
+  for (const row of enabledUsers) {
+    await discoveryQueue.add(
+      "startup-job-sync",
+      { userId: row.userId, triggerType: "SCHEDULED" },
+      {
+        jobId: `startup-sync-${row.userId}-${minuteBucket}`,
+        attempts: 3,
+        backoff: { type: "exponential", delay: 60_000 },
+        removeOnComplete: 50,
+        removeOnFail: 100,
+      }
+    );
+    enqueued += 1;
+  }
+
+  return enqueued;
+}
+
 export async function closeDiscoveryQueue(): Promise<void> {
   await Promise.allSettled([
     discoveryWorker?.close(),
+    matchingWorker?.close(),
+    autoApplyWorker?.close(),
+    trackingWorker?.close(),
+    expirationWorker?.close(),
     gmailSyncWorker?.close(),
     discoveryQueue?.close(),
+    matchingQueue?.close(),
+    autoApplyQueue?.close(),
+    trackingQueue?.close(),
+    expirationQueue?.close(),
     gmailSyncQueue?.close(),
     redisClient?.quit(),
   ]);
   discoveryWorker = null;
+  matchingWorker = null;
+  autoApplyWorker = null;
+  trackingWorker = null;
+  expirationWorker = null;
   gmailSyncWorker = null;
   discoveryQueue = null;
+  matchingQueue = null;
+  autoApplyQueue = null;
+  trackingQueue = null;
+  expirationQueue = null;
   gmailSyncQueue = null;
   redisClient = null;
 }

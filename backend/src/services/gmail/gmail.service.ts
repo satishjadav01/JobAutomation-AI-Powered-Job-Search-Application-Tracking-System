@@ -6,6 +6,7 @@ import { AppError, BadRequestError, NotFoundError } from "../../lib/errors";
 import { prisma } from "../../lib/prisma";
 import {
   classifyEmployerEmail,
+  extractInterviewDetails,
   generateSuggestedReply,
   matchEmailToApplication,
 } from "./email-classifier";
@@ -565,6 +566,30 @@ export async function processAndStoreInboundEmail(params: {
       });
 
       statusUpdated = true;
+    }
+
+    if (classification.category === EmailCategory.INTERVIEW_INVITATION) {
+      const details = extractInterviewDetails({
+        subject: params.subject,
+        body: params.bodyPreview,
+        sender: params.sender,
+      });
+      await tx.interview.create({
+        data: {
+          userId: params.userId,
+          applicationId: matchedApp?.id ?? null,
+          companyName: matchedCompany ?? "Employer",
+          jobTitle: matchedTitle ?? params.subject.slice(0, 120),
+          interviewDate: details.interviewDate,
+          interviewTime: details.interviewTime,
+          timezone: details.timezone,
+          interviewType: details.interviewType,
+          meetingLink: details.meetingLink,
+          recruiterName: details.recruiterName,
+          recruiterEmail: details.recruiterEmail,
+          sourceEmailId: email.id,
+        },
+      });
     }
 
     return { email, duplicate: false, statusUpdated };

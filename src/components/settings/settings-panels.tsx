@@ -32,17 +32,29 @@ interface ProfilePayload {
   user: { fullName: string; email: string };
   profile: {
     headline?: string | null;
+    phone?: string | null;
     location?: string | null;
     targetRole?: string | null;
+    experienceYears?: number | null;
+    education?: string | null;
+    noticePeriod?: string | null;
+    linkedinUrl?: string | null;
+    githubUrl?: string | null;
+    portfolioUrl?: string | null;
   } | null;
+  resumes?: { id: string; title: string; fileName: string; isPrimary: boolean }[];
   automationSettings: {
     autoDiscoverJobs: boolean;
+    autoApplyEnabled?: boolean;
     autoTailorResume: boolean;
     compactDensity: boolean;
     emailNotifications: boolean;
     requireApprovalBeforeApply: boolean;
     dailyApplicationLimit: number;
     minMatchScore: number;
+    preferredLocations?: string[];
+    preferredRoles?: string[];
+    primaryResumeId?: string | null;
     timezone: string;
   } | null;
 }
@@ -56,13 +68,25 @@ export function SettingsPanels() {
   const [email, setEmail] = React.useState("alex@jobpilot.ai");
   const [targetRole, setTargetRole] = React.useState("");
   const [location, setLocation] = React.useState("");
+  const [phone, setPhone] = React.useState("");
+  const [experienceYears, setExperienceYears] = React.useState("1.5");
+  const [education, setEducation] = React.useState("");
+  const [noticePeriod, setNoticePeriod] = React.useState("");
+  const [linkedinUrl, setLinkedinUrl] = React.useState("");
+  const [githubUrl, setGithubUrl] = React.useState("");
+  const [portfolioUrl, setPortfolioUrl] = React.useState("");
+  const [resumes, setResumes] = React.useState<
+    { id: string; title: string; fileName: string; isPrimary: boolean }[]
+  >([]);
+  const [primaryResumeId, setPrimaryResumeId] = React.useState("");
   const [autoDiscoverJobs, setAutoDiscoverJobs] = React.useState(false);
+  const [autoApplyEnabled, setAutoApplyEnabled] = React.useState(false);
   const [autoTailorResume, setAutoTailorResume] = React.useState(false);
   const [compactDensity, setCompactDensity] = React.useState(false);
   const [emailNotifications, setEmailNotifications] = React.useState(true);
   const [requireApproval, setRequireApproval] = React.useState(true);
   const [dailyApplicationLimit, setDailyApplicationLimit] = React.useState("10");
-  const [minMatchScore, setMinMatchScore] = React.useState("80");
+  const [minMatchScore, setMinMatchScore] = React.useState("75");
   const [timezone, setTimezone] = React.useState("Asia/Kolkata");
 
   const [saving, setSaving] = React.useState(false);
@@ -81,8 +105,24 @@ export function SettingsPanels() {
         setEmail(data.user.email);
         setTargetRole(data.profile?.targetRole ?? "");
         setLocation(data.profile?.location ?? "");
+        setPhone(data.profile?.phone ?? "");
+        setExperienceYears(
+          data.profile?.experienceYears !== null &&
+            data.profile?.experienceYears !== undefined
+            ? String(data.profile.experienceYears)
+            : "1.5"
+        );
+        setEducation(data.profile?.education ?? "");
+        setNoticePeriod(data.profile?.noticePeriod ?? "");
+        setLinkedinUrl(data.profile?.linkedinUrl ?? "");
+        setGithubUrl(data.profile?.githubUrl ?? "");
+        setPortfolioUrl(data.profile?.portfolioUrl ?? "");
+        if (data.resumes) setResumes(data.resumes);
         if (data.automationSettings) {
           setAutoDiscoverJobs(data.automationSettings.autoDiscoverJobs);
+          setAutoApplyEnabled(
+            Boolean(data.automationSettings.autoApplyEnabled)
+          );
           setAutoTailorResume(data.automationSettings.autoTailorResume);
           setCompactDensity(data.automationSettings.compactDensity);
           setEmailNotifications(data.automationSettings.emailNotifications);
@@ -92,7 +132,8 @@ export function SettingsPanels() {
           setDailyApplicationLimit(
             String(data.automationSettings.dailyApplicationLimit ?? 10)
           );
-          setMinMatchScore(String(data.automationSettings.minMatchScore ?? 80));
+          setMinMatchScore(String(data.automationSettings.minMatchScore ?? 75));
+          setPrimaryResumeId(data.automationSettings.primaryResumeId ?? "");
           setTimezone(data.automationSettings.timezone || "Asia/Kolkata");
         }
       })
@@ -112,18 +153,27 @@ export function SettingsPanels() {
             fullName,
             targetRole: targetRole || undefined,
             location: location || undefined,
+            phone: phone || null,
+            experienceYears: experienceYears ? Number(experienceYears) : null,
+            education: education || null,
+            noticePeriod: noticePeriod || null,
+            linkedinUrl: linkedinUrl || "",
+            githubUrl: githubUrl || "",
+            portfolioUrl: portfolioUrl || "",
           }),
         }),
-        apiRequest("/profile/settings", {
+        apiRequest("/automation/settings", {
           method: "PUT",
           body: JSON.stringify({
             autoDiscoverJobs,
+            autoApplyEnabled,
             autoTailorResume,
             compactDensity,
             emailNotifications,
-            requireApprovalBeforeApply: requireApproval,
+            requireApprovalBeforeApply: autoApplyEnabled ? false : requireApproval,
             dailyApplicationLimit: Number(dailyApplicationLimit) || 10,
-            minMatchScore: Number(minMatchScore) || 80,
+            minMatchScore: Number(minMatchScore) || 75,
+            primaryResumeId: primaryResumeId || null,
             timezone: timezone.trim() || "Asia/Kolkata",
           }),
         }),
@@ -196,6 +246,103 @@ export function SettingsPanels() {
             </div>
           </div>
 
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="space-y-2">
+              <Label htmlFor="phone">Phone Number</Label>
+              <Input
+                id="phone"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+91 ..."
+                disabled={!user}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="exp-years">Experience (Years)</Label>
+              <Input
+                id="exp-years"
+                type="number"
+                step="0.5"
+                value={experienceYears}
+                onChange={(e) => setExperienceYears(e.target.value)}
+                disabled={!user}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="notice-period">Notice Period</Label>
+              <Input
+                id="notice-period"
+                value={noticePeriod}
+                onChange={(e) => setNoticePeriod(e.target.value)}
+                placeholder="Immediate / 15 days"
+                disabled={!user}
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="education">Education</Label>
+              <Input
+                id="education"
+                value={education}
+                onChange={(e) => setEducation(e.target.value)}
+                placeholder="e.g. B.Tech Computer Engineering"
+                disabled={!user}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="primary-resume">Auto-Apply Resume</Label>
+              <select
+                id="primary-resume"
+                value={primaryResumeId}
+                onChange={(e) => setPrimaryResumeId(e.target.value)}
+                disabled={!user}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+              >
+                <option value="">Use Primary Resume</option>
+                {resumes.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.title} ({r.fileName})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="space-y-2">
+              <Label htmlFor="linkedin-url">LinkedIn URL</Label>
+              <Input
+                id="linkedin-url"
+                value={linkedinUrl}
+                onChange={(e) => setLinkedinUrl(e.target.value)}
+                placeholder="https://linkedin.com/in/..."
+                disabled={!user}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="github-url">GitHub URL</Label>
+              <Input
+                id="github-url"
+                value={githubUrl}
+                onChange={(e) => setGithubUrl(e.target.value)}
+                placeholder="https://github.com/..."
+                disabled={!user}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="portfolio-url">Portfolio URL</Label>
+              <Input
+                id="portfolio-url"
+                value={portfolioUrl}
+                onChange={(e) => setPortfolioUrl(e.target.value)}
+                placeholder="https://..."
+                disabled={!user}
+              />
+            </div>
+          </div>
+
           <Separator />
 
           <div className="grid gap-4 sm:grid-cols-3">
@@ -241,16 +388,36 @@ export function SettingsPanels() {
             <div className="flex items-center justify-between gap-4">
               <div className="space-y-0.5">
                 <Label htmlFor="hourly-discovery">
-                  Hourly Automatic Job Discovery (Every 1 Hour)
+                  30-Minute Automatic Job Sync (Every 30 Minutes)
                 </Label>
                 <p className="text-xs text-muted-foreground">
-                  Runs via BullMQ + Redis on cron 0 * * * * in your timezone.
+                  Runs via BullMQ + Redis on cron */30 * * * * in your timezone.
                 </p>
               </div>
               <Switch
                 id="hourly-discovery"
                 checked={autoDiscoverJobs}
                 onCheckedChange={setAutoDiscoverJobs}
+                disabled={!user}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label htmlFor="auto-apply-enabled">
+                  Fully Automatic Application Submission (No Manual Approval)
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Automatically fills and submits eligible portals (≥ {minMatchScore}% match) using verified profile & resume data. Stops safely on CAPTCHA/MFA.
+                </p>
+              </div>
+              <Switch
+                id="auto-apply-enabled"
+                checked={autoApplyEnabled}
+                onCheckedChange={(checked) => {
+                  setAutoApplyEnabled(checked);
+                  if (checked) setRequireApproval(false);
+                }}
                 disabled={!user}
               />
             </div>
@@ -334,10 +501,34 @@ export function SettingsPanels() {
             )}
           </div>
           {user ? (
-            <Button
-              size="sm"
-              type="button"
-              onClick={() => void handleSave()}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                type="button"
+                variant="destructive"
+                onClick={async () => {
+                  setError(null);
+                  setSavedNotice(null);
+                  try {
+                    await apiRequest("/automation/stop", { method: "POST" });
+                    setAutoDiscoverJobs(false);
+                    setAutoApplyEnabled(false);
+                    setSavedNotice("Emergency Stop: All automation paused");
+                  } catch (err) {
+                    setError(
+                      err instanceof ApiError
+                        ? err.message
+                        : "Failed to stop automation."
+                    );
+                  }
+                }}
+              >
+                Emergency Stop Automation
+              </Button>
+              <Button
+                size="sm"
+                type="button"
+                onClick={() => void handleSave()}
               disabled={saving}
             >
               {saving ? (
@@ -349,6 +540,7 @@ export function SettingsPanels() {
                 "Save Preferences"
               )}
             </Button>
+            </div>
           ) : (
             <Button size="sm" asChild>
               <Link href="/login">Sign In to Save</Link>

@@ -21,7 +21,10 @@ import {
   type SchedulerQueueAdapter,
 } from "../src/queues/job-discovery.queue";
 import { runJobDiscoveryForUser } from "../src/services/discovery/discovery.service";
-import { extractPublicRecruiterEmail } from "../src/services/discovery/matcher";
+import {
+  classifyMatchScore,
+  extractPublicRecruiterEmail,
+} from "../src/services/discovery/matcher";
 import type { SourceFetchResult } from "../src/services/discovery/sources";
 import {
   setAppPasswordTransportForTests,
@@ -87,16 +90,16 @@ test("Hourly cron 0 * * * *, idempotent BullMQ scheduling, auto-queueing, recrui
     await prisma.$disconnect();
   });
 
-  await t.test("Hourly cron 0 * * * * computes exact top-of-hour runs in Asia/Kolkata", () => {
-    assert.equal(env.DISCOVERY_CRON, "0 * * * *");
+  await t.test("30-minute cron */30 * * * * computes exact 30-minute runs in Asia/Kolkata", () => {
+    assert.equal(env.DISCOVERY_CRON, "*/30 * * * *");
     assert.equal(env.APP_TIMEZONE, "Asia/Kolkata");
-    assert.equal(formatCronFrequencyLabel("0 * * * *"), "Every 1 Hour");
+    assert.equal(formatCronFrequencyLabel("*/30 * * * *"), "Every 30 Minutes");
 
-    // 2026-12-06T00:45:00+05:30 -> next hourly tick is 01:00+05:30 (19:30 UTC Dec 5)
+    // 2026-12-06T00:45:00+05:30 -> next 30-min ticks: 01:00, 01:30, 02:00+05:30
     const sample = new Date("2026-12-06T00:45:00+05:30");
-    const tick1 = getNextCronDate("0 * * * *", "Asia/Kolkata", sample);
-    const tick2 = getNextCronDate("0 * * * *", "Asia/Kolkata", tick1);
-    const tick3 = getNextCronDate("0 * * * *", "Asia/Kolkata", tick2);
+    const tick1 = getNextCronDate("*/30 * * * *", "Asia/Kolkata", sample);
+    const tick2 = getNextCronDate("*/30 * * * *", "Asia/Kolkata", tick1);
+    const tick3 = getNextCronDate("*/30 * * * *", "Asia/Kolkata", tick2);
 
     assert.equal(
       tick1.toISOString(),
@@ -104,12 +107,17 @@ test("Hourly cron 0 * * * *, idempotent BullMQ scheduling, auto-queueing, recrui
     );
     assert.equal(
       tick2.toISOString(),
-      new Date("2026-12-06T02:00:00+05:30").toISOString()
+      new Date("2026-12-06T01:30:00+05:30").toISOString()
     );
     assert.equal(
       tick3.toISOString(),
-      new Date("2026-12-06T03:00:00+05:30").toISOString()
+      new Date("2026-12-06T02:00:00+05:30").toISOString()
     );
+
+    assert.equal(classifyMatchScore(95), "Excellent Match");
+    assert.equal(classifyMatchScore(80), "Good Match");
+    assert.equal(classifyMatchScore(60), "Average Match");
+    assert.equal(classifyMatchScore(40), "Low Match");
   });
 
   await t.test("Scheduler reconciliation is idempotent across backend & Redis restarts", async () => {
@@ -220,7 +228,7 @@ test("Hourly cron 0 * * * *, idempotent BullMQ scheduling, auto-queueing, recrui
     }>("/health");
     assert.equal(healthRes.status, 200);
     assert.equal(healthRes.body.data?.database, "connected");
-    assert.equal(healthRes.body.data?.discoveryCron, "0 * * * *");
+    assert.equal(healthRes.body.data?.discoveryCron, "*/30 * * * *");
     assert.equal(healthRes.body.data?.gmailSyncCron, "*/5 * * * *");
     assert.equal(healthRes.body.data?.timezone, "Asia/Kolkata");
   });
@@ -405,8 +413,8 @@ test("Hourly cron 0 * * * *, idempotent BullMQ scheduling, auto-queueing, recrui
     const auto = dash.body.data!.automation;
     assert.ok(auto.lastDiscoveryAt);
     assert.ok(auto.nextDiscoveryAt);
-    assert.equal(auto.discoveryFrequency, "Every 1 Hour");
-    assert.equal(auto.discoveryCron, "0 * * * *");
+    assert.equal(auto.discoveryFrequency, "Every 30 Minutes");
+    assert.equal(auto.discoveryCron, "*/30 * * * *");
     assert.equal(auto.timezone, "Asia/Kolkata");
     assert.equal(auto.jobsFoundToday, 2);
     assert.equal(auto.newMatchingJobs, 2);
@@ -520,5 +528,40 @@ test("Hourly cron 0 * * * *, idempotent BullMQ scheduling, auto-queueing, recrui
       where: { id: portalApp.id },
     });
     assert.equal(portalAfterSync?.status, "INTERVIEW");
+
+    // Verify JobSyncLog, /job-sync/status, /job-sync/history, and /jobs/matched endpoints
+    assert.ok(run1.syncLogId);
+    const syncStatusRes = await request<{
+      cron: string;
+      frequencyLabel: string;
+      latestSyncLog: { id: string; status: string; newJobsInserted: number } | null;
+      stats: {
+        totalJobsFound: number;
+        newJobsToday: number;
+        matchedJobs: number;
+        appliedJobs: number;
+      };
+    }>("/job-sync/status");
+    assert.equal(syncStatusRes.status, 200);
+    assert.equal(syncStatusRes.body.data?.cron, "*/30 * * * *");
+    assert.equal(syncStatusRes.body.data?.frequencyLabel, "Every 30 Minutes");
+    assert.equal(syncStatusRes.body.data?.latestSyncLog?.status, "COMPLETED");
+    assert.equal(syncStatusRes.body.data?.stats.totalJobsFound, 2);
+    assert.equal(syncStatusRes.body.data?.stats.appliedJobs, 2);
+
+    const syncHistoryRes = await request<{
+      items: { id: string; status: string; jobsFetched: number }[];
+      total: number;
+    }>("/job-sync/history?limit=10");
+    assert.equal(syncHistoryRes.status, 200);
+    assert.ok((syncHistoryRes.body.data?.items.length ?? 0) >= 2);
+
+    const matchedJobsRes = await request<{
+      items: { id: string; matchLabel: string | null }[];
+      total: number;
+    }>("/jobs/matched?minScore=50");
+    assert.equal(matchedJobsRes.status, 200);
+    assert.equal(matchedJobsRes.body.data?.items.length, 2);
+    assert.ok(matchedJobsRes.body.data?.items[0].matchLabel);
   });
 });

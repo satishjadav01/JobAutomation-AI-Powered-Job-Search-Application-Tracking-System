@@ -23,6 +23,7 @@ import {
   sendApplicationOutreachEmail,
   submitApplication,
 } from "../services/applications/submission.service";
+import { executeAutoApplyForJob } from "../services/applications/portal-submitter";
 
 export const applicationsRouter = Router();
 
@@ -138,6 +139,73 @@ applicationsRouter.get(
           offset,
         },
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+applicationsRouter.get("/stats", async (req, res, next) => {
+  try {
+    const userId = req.user!.id;
+    const grouped = await prisma.application.groupBy({
+      by: ["status"],
+      where: { userId },
+      _count: { _all: true },
+    });
+    const counts: Record<string, number> = {};
+    let total = 0;
+    for (const row of grouped) {
+      counts[row.status] = row._count._all;
+      total += row._count._all;
+    }
+    res.json({
+      success: true,
+      data: {
+        total,
+        submitted:
+          (counts.APPLIED ?? 0) +
+          (counts.SUBMITTED ?? 0) +
+          (counts.CONFIRMED ?? 0),
+        pending:
+          (counts.READY_TO_APPLY ?? 0) +
+          (counts.PENDING_APPROVAL ?? 0) +
+          (counts.APPLYING ?? 0),
+        needsAttention: counts.NEEDS_ATTENTION ?? 0,
+        interviews: counts.INTERVIEW ?? 0,
+        rejected: counts.REJECTED ?? 0,
+        selected: (counts.SELECTED ?? 0) + (counts.OFFER ?? 0),
+        failed: counts.FAILED ?? 0,
+        byStatus: counts,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+applicationsRouter.post(
+  "/auto-apply",
+  validate({
+    body: z.object({
+      jobId: z.string().min(1),
+    }),
+  }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { jobId } = req.validated!.body as { jobId: string };
+      const match = await prisma.jobMatch.findUnique({
+        where: { userId_jobId: { userId, jobId } },
+      });
+      const result = await executeAutoApplyForJob({
+        userId,
+        jobId,
+        matchScore: match?.matchScore ?? 80,
+        matchedSkills: match?.matchedSkills ?? [],
+        missingSkills: match?.missingSkills ?? [],
+      });
+      res.json({ success: true, data: result });
     } catch (err) {
       next(err);
     }
@@ -608,6 +676,67 @@ applicationsRouter.patch(
       });
 
       res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+applicationsRouter.get(
+  "/:id/status",
+  validate({ params: z.object({ id: z.string().min(1) }) }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { id } = req.validated!.params as { id: string };
+      const app = await prisma.application.findFirst({
+        where: { id, userId },
+        select: {
+          id: true,
+          status: true,
+          applicationSource: true,
+          submissionChannel: true,
+          submissionConfirmed: true,
+          submissionConfirmedAt: true,
+          confirmationRef: true,
+          failureReason: true,
+          employerResponse: true,
+          updatedAt: true,
+        },
+      });
+      if (!app) throw new NotFoundError("Application not found");
+      res.json({ success: true, data: app });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+applicationsRouter.post(
+  "/:id/retry",
+  validate({ params: z.object({ id: z.string().min(1) }) }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { id } = req.validated!.params as { id: string };
+      const existing = await prisma.application.findFirst({
+        where: { id, userId },
+        include: { job: { include: { jobMatches: { where: { userId }, take: 1 } } } },
+      });
+      if (!existing) throw new NotFoundError("Application not found");
+      if (existing.submissionConfirmed && existing.status === "APPLIED") {
+        throw new BadRequestError("Application is already confirmed as submitted");
+      }
+      await prisma.application.delete({ where: { id: existing.id } });
+      const match = existing.job.jobMatches[0];
+      const result = await executeAutoApplyForJob({
+        userId,
+        jobId: existing.jobId,
+        matchScore: match?.matchScore ?? existing.matchScore ?? 80,
+        matchedSkills: match?.matchedSkills ?? [],
+        missingSkills: match?.missingSkills ?? [],
+      });
+      res.json({ success: true, data: result });
     } catch (err) {
       next(err);
     }

@@ -12,8 +12,13 @@ export const updateProfileSchema = z
   .object({
     fullName: z.string().trim().min(2).max(100).optional(),
     headline: z.string().trim().max(160).nullable().optional(),
+    phone: z.string().trim().max(30).nullable().optional(),
     location: z.string().trim().max(120).nullable().optional(),
     targetRole: z.string().trim().max(120).nullable().optional(),
+    experienceYears: z.coerce.number().min(0).max(60).nullable().optional(),
+    education: z.string().trim().max(240).nullable().optional(),
+    noticePeriod: z.string().trim().max(80).nullable().optional(),
+    currentSalary: z.coerce.number().int().nonnegative().nullable().optional(),
     targetSalaryMin: z.coerce.number().int().nonnegative().nullable().optional(),
     targetSalaryMax: z.coerce.number().int().nonnegative().nullable().optional(),
     preferredWorkMode: z.nativeEnum(WorkMode).optional(),
@@ -50,10 +55,14 @@ export const createResumeSchema = z.object({
 
 export const updateAutomationSettingsSchema = z.object({
   autoDiscoverJobs: z.boolean().optional(),
+  autoApplyEnabled: z.boolean().optional(),
   autoTailorResume: z.boolean().optional(),
   requireApprovalBeforeApply: z.boolean().optional(),
   dailyApplicationLimit: z.coerce.number().int().min(1).max(100).optional(),
   minMatchScore: z.coerce.number().int().min(0).max(100).optional(),
+  preferredLocations: z.array(z.string().trim().min(1).max(80)).optional(),
+  preferredRoles: z.array(z.string().trim().min(1).max(100)).optional(),
+  primaryResumeId: z.string().trim().min(1).nullable().optional(),
   emailNotifications: z.boolean().optional(),
   compactDensity: z.boolean().optional(),
   timezone: z.string().trim().min(2).max(60).optional(),

@@ -1,3 +1,4 @@
+import "dotenv/config";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
@@ -266,7 +267,7 @@ async function main() {
         applicationId: app1.id,
         category: "RESPONSE",
         title: "Employer response detected from Vercel",
-        description: "Technical loop scheduled for Staff Full-Stack Engineer.",
+        description: "Technical loop  scheduled for Staff Full-Stack Engineer.",
         status: "ATTENTION",
         createdAt: daysAgo(0),
       },

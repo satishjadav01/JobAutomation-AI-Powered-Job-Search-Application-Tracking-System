@@ -3,6 +3,7 @@ import { prisma } from "./lib/prisma";
 import {
   closeDiscoveryQueue,
   initializeDiscoveryScheduler,
+  triggerStartupSyncForEnabledUsers,
 } from "./queues/job-discovery.queue";
 
 async function startWorker() {
@@ -13,8 +14,12 @@ async function startWorker() {
   const status = await initializeDiscoveryScheduler({ startWorker: true });
   if (status.available) {
     console.log(
-      `Workers running on queues [${status.queueName}, ${status.gmailQueueName}] (${status.activeSchedulersCount} hourly discovery, ${status.activeGmailSchedulersCount} 5-min Gmail sync, next discovery: ${status.nextRunAt?.toISOString() ?? "n/a"}).`
+      `Workers running on queues [${status.queueName}, ${status.gmailQueueName}] (${status.activeSchedulersCount} 30-min discovery, ${status.activeGmailSchedulersCount} 5-min Gmail sync, next discovery: ${status.nextRunAt?.toISOString() ?? "n/a"}).`
     );
+    const startupCount = await triggerStartupSyncForEnabledUsers();
+    if (startupCount > 0) {
+      console.log(`Enqueued immediate startup job sync for ${startupCount} user(s).`);
+    }
   } else {
     console.warn(`Worker unable to connect to Redis: ${status.reason}`);
     process.exitCode = 1;

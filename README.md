@@ -17,11 +17,13 @@ The project combines a modern Next.js frontend with an Express/PostgreSQL backen
 - Resume upload and extraction for PDF/DOCX files
 - Resume skill and experience analysis with AI/deterministic fallback support
 - Job matching with generated materials and common application answers
-- Application pipeline with approval and submission workflows
+- Application pipeline with a   pproval and submission workflows
 - Gmail OAuth or direct app-password integration
 - Email classification, synchronization, suggested replies, and send-reply support
 - Dashboard KPIs, charts, timeline activity, and application analytics
-- Hourly job discovery and five-minute Gmail synchronization workers
+- 30-minute automatic job synchronization (`*/30 * * * *`) with initial worker-startup sync, `JobSyncLog` history, and five-minute Gmail synchronization workers
+- Automatic application submission (`autoApplyEnabled`) for Greenhouse, Lever, Ashby, and verified recruiter email channels without manual approval when enabled, with duplicate locking and safe `NEEDS_ATTENTION` handling on CAPTCHA/MFA/unanswered required fields
+- Automation control endpoints (`/api/automation/start`, `/api/automation/stop`, `/api/automation/settings`, `/api/job-sync/start`, `/api/job-sync/status`, `/api/job-sync/history`)
 - PostgreSQL-backed resume storage and application audit logs
 - Responsive dashboard with dark/light themes
 
@@ -77,18 +79,18 @@ The browser does not connect directly to backend secrets or database credentials
 
 ## Application Routes
 
-| Route | Description |
-|---|---|
-| `/` | Public landing page |
-| `/login` | Existing account login |
-| `/register` | New account registration |
-| `/dashboard` | Job-search overview and KPIs |
-| `/jobs` | Job discovery and tracking |
-| `/applications` | Application pipeline |
-| `/resume` | Resume management and analysis |
-| `/analytics` | Performance and funnel analytics |
-| `/emails` | Gmail and recruiter correspondence |
-| `/settings` | Account, automation, and workspace settings |
+| Route           | Description                                 |
+| --------------- | ------------------------------------------- |
+| `/`             | Public landing page                         |
+| `/login`        | Existing account login                      |
+| `/register`     | New account registration                    |
+| `/dashboard`    | Job-search overview and KPIs                |
+| `/jobs`         | Job discovery and tracking                  |
+| `/applications` | Application pipeline                        |
+| `/resume`       | Resume management and analysis              |
+| `/analytics`    | Performance and funnel analytics            |
+| `/emails`       | Gmail and recruiter correspondence          |
+| `/settings`     | Account, automation, and workspace settings |
 
 ## Backend API
 

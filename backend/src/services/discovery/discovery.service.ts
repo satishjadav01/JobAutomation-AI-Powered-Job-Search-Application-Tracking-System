@@ -1,5 +1,7 @@
+import crypto from "node:crypto";
 import { ApplicationStatus, Prisma } from "@prisma/client";
 import { env } from "../../config/env";
+import { AppError } from "../../lib/errors";
 import { prisma } from "../../lib/prisma";
 import {
   getStartOfDayInTimezone,
@@ -11,6 +13,7 @@ import {
 } from "../ai/ai-provider";
 import { resolveResumeAttachment } from "../ai/resume-attachment";
 import { findDuplicateApplication } from "../applications/submission.service";
+import { executeAutoApplyForJob } from "../applications/portal-submitter";
 import { sendAuthorizedRecruiterEmail } from "../gmail/gmail.service";
 import {
   DEFAULT_USER_PREFERENCES,
@@ -35,6 +38,7 @@ export interface DiscoveryOptions {
 
 export interface DiscoverySummary {
   runId: string;
+  syncLogId: string;
   triggerType: "MANUAL" | "SCHEDULED";
   totalFetched: number;
   newJobsInserted: number;
@@ -48,8 +52,19 @@ export interface DiscoverySummary {
   createdAt: Date;
 }
 
+// Prevent overlapping concurrent syncs for the same user
+const activeDiscoveryUsers = new Set<string>();
+
 function buildDedupeSignature(title: string, companyName: string): string {
   return `${title.trim().toLowerCase()}::${companyName.trim().toLowerCase()}`;
+}
+
+function computeDescriptionFingerprint(
+  title: string,
+  description?: string | null
+): string {
+  const normalized = `${title.trim().toLowerCase()}::${(description ?? "").trim().toLowerCase().replace(/\s+/g, " ").slice(0, 400)}`;
+  return crypto.createHash("sha256").update(normalized).digest("hex");
 }
 
 async function getUserPreferences(
@@ -100,43 +115,63 @@ export async function runJobDiscoveryForUser(
 ): Promise<DiscoverySummary> {
   const triggerType = options.triggerType ?? "MANUAL";
 
-  const [user, settings, primaryResume, gmailConnection] = await Promise.all([
-    prisma.user.findUnique({
-      where: { id: userId },
-      select: { fullName: true },
-    }),
-    prisma.automationSetting.findUnique({ where: { userId } }),
-    prisma.resume.findFirst({
-      where: { userId, isPrimary: true },
-      select: {
-        id: true,
-        fileName: true,
-        fileType: true,
-        storagePath: true,
-        fileBytes: true,
-        extractedText: true,
-        summary: true,
-        extractedSkills: true,
-        experienceYears: true,
-        experienceLabel: true,
-      },
-    }),
-    prisma.gmailConnection.findUnique({
-      where: { userId },
-      select: { id: true },
-    }),
-  ]);
+  if (activeDiscoveryUsers.has(userId)) {
+    throw new AppError(
+      "A job synchronization run is already in progress for this account.",
+      409,
+      "SYNC_ALREADY_RUNNING"
+    );
+  }
 
-  const preferences = await getUserPreferences(userId, primaryResume);
+  activeDiscoveryUsers.add(userId);
+  const syncLog = await prisma.jobSyncLog.create({
+    data: {
+      userId,
+      triggerType,
+      status: "RUNNING",
+      startedAt: new Date(),
+    },
+  });
 
-  const sourceResults =
-    options.sourceResultsOverride ??
-    (await fetchAllAuthorizedSources(options.customBoards));
+  try {
+    const [user, settings, primaryResume, gmailConnection] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { fullName: true },
+      }),
+      prisma.automationSetting.findUnique({ where: { userId } }),
+      prisma.resume.findFirst({
+        where: { userId, isPrimary: true },
+        select: {
+          id: true,
+          fileName: true,
+          fileType: true,
+          storagePath: true,
+          fileBytes: true,
+          extractedText: true,
+          summary: true,
+          extractedSkills: true,
+          experienceYears: true,
+          experienceLabel: true,
+        },
+      }),
+      prisma.gmailConnection.findUnique({
+        where: { userId },
+        select: { id: true },
+      }),
+    ]);
 
-  const sourceStatuses = sourceResults.map((r) => r.status);
-  const candidateJobs: NormalizedDiscoveredJob[] = sourceResults.flatMap(
-    (r) => r.jobs
-  );
+    const preferences = await getUserPreferences(userId, primaryResume);
+
+    const sourceResults =
+      options.sourceResultsOverride ??
+      (await fetchAllAuthorizedSources(options.customBoards));
+
+    const sourceStatuses = sourceResults.map((r) => r.status);
+    // Prioritize jobs posted within the last 24 hours by sorting newest first
+    const candidateJobs: NormalizedDiscoveredJob[] = sourceResults
+      .flatMap((r) => r.jobs)
+      .sort((a, b) => b.postedAt.getTime() - a.postedAt.getTime());
 
   // Load existing jobs for this user to prevent duplicates across sources and refreshes
   const existingJobs = await prisma.job.findMany({
@@ -146,23 +181,28 @@ export async function runJobDiscoveryForUser(
       externalId: true,
       sourceUrl: true,
       title: true,
+      descriptionFingerprint: true,
       company: { select: { name: true } },
     },
   });
 
-  const seenExternal = new Set<string>();
-  const seenUrls = new Set<string>();
-  const seenSignatures = new Set<string>();
+    const seenExternal = new Set<string>();
+    const seenUrls = new Set<string>();
+    const seenSignatures = new Set<string>();
+    const seenFingerprints = new Set<string>();
 
-  for (const job of existingJobs) {
-    if (job.externalId) {
-      seenExternal.add(`${job.source}::${job.externalId}`);
+    for (const job of existingJobs) {
+      if (job.externalId) {
+        seenExternal.add(`${job.source}::${job.externalId}`);
+      }
+      if (job.sourceUrl) {
+        seenUrls.add(job.sourceUrl.trim().toLowerCase());
+      }
+      seenSignatures.add(buildDedupeSignature(job.title, job.company.name));
+      if ("descriptionFingerprint" in job && job.descriptionFingerprint) {
+        seenFingerprints.add(String(job.descriptionFingerprint));
+      }
     }
-    if (job.sourceUrl) {
-      seenUrls.add(job.sourceUrl.trim().toLowerCase());
-    }
-    seenSignatures.add(buildDedupeSignature(job.title, job.company.name));
-  }
 
   let newJobsInserted = 0;
   let duplicatesSkipped = 0;
@@ -185,11 +225,16 @@ export async function runJobDiscoveryForUser(
     const extKey = `${candidate.source}::${candidate.externalId}`;
     const urlKey = candidate.sourceUrl.trim().toLowerCase();
     const sigKey = buildDedupeSignature(candidate.title, candidate.companyName);
+    const descFp = computeDescriptionFingerprint(
+      candidate.title,
+      candidate.description
+    );
 
     if (
       seenExternal.has(extKey) ||
       seenUrls.has(urlKey) ||
-      seenSignatures.has(sigKey)
+      seenSignatures.has(sigKey) ||
+      seenFingerprints.has(descFp)
     ) {
       duplicatesSkipped += 1;
       continue;
@@ -198,6 +243,7 @@ export async function runJobDiscoveryForUser(
     seenExternal.add(extKey);
     seenUrls.add(urlKey);
     seenSignatures.add(sigKey);
+    seenFingerprints.add(descFp);
 
     const match = scoreDiscoveredJob({
       title: candidate.title,
@@ -252,6 +298,7 @@ export async function runJobDiscoveryForUser(
           sourceUrl: candidate.sourceUrl,
           recruiterEmail,
           description: candidate.description,
+          descriptionFingerprint: descFp,
           status: "NEW",
           postedAt: candidate.postedAt,
         },
@@ -265,8 +312,27 @@ export async function runJobDiscoveryForUser(
           matchScore: match.matchScore,
           matchedSkills: match.matchedSkills,
           missingSkills: match.missingSkills,
+          notes: match.matchExplanation,
         },
       });
+
+      if (primaryResume?.id && match.matchedSkills.length > 0) {
+        await tx.tailoredResume.upsert({
+          where: { userId_jobId: { userId, jobId: job.id } },
+          update: {
+            highlightedSkills: match.matchedSkills,
+          },
+          create: {
+            userId,
+            resumeId: primaryResume.id,
+            jobId: job.id,
+            tailoredSummary:
+              primaryResume.summary ??
+              `Verified profile & resume matched for ${candidate.title} (${match.matchedSkills.join(", ")})`,
+            highlightedSkills: match.matchedSkills,
+          },
+        });
+      }
 
       return job;
     });
@@ -304,9 +370,12 @@ export async function runJobDiscoveryForUser(
       settings?.timezone,
       env.APP_TIMEZONE || "Asia/Kolkata"
     );
-    const minMatchScore = settings?.minMatchScore ?? 80;
+    const minMatchScore = Math.max(60, settings?.minMatchScore ?? 75);
     const dailyLimit = settings?.dailyApplicationLimit ?? 10;
-    const requireApproval = settings?.requireApprovalBeforeApply ?? true;
+    const autoApplyEnabled = Boolean(settings?.autoApplyEnabled);
+    const requireApproval = autoApplyEnabled
+      ? false
+      : (settings?.requireApprovalBeforeApply ?? true);
     const dayStart = getStartOfDayInTimezone(timezone);
 
     const todayActionsCount = await prisma.application.count({
@@ -334,6 +403,31 @@ export async function runJobDiscoveryForUser(
         jobTitle: item.title,
       });
       if (duplicate) continue;
+
+      if (
+        autoApplyEnabled &&
+        !(item.recruiterEmail && gmailConnection)
+      ) {
+        try {
+          const portalResult = await executeAutoApplyForJob({
+            userId,
+            jobId: item.jobId,
+            matchScore: item.matchScore,
+            matchedSkills: item.matchedSkills,
+            missingSkills: item.missingSkills,
+          });
+          queuedApplications += 1;
+          remainingQuota -= 1;
+          if (portalResult.submitted) {
+            autoSubmittedCount += 1;
+          } else if (portalResult.status === ApplicationStatus.FAILED) {
+            failedCount += 1;
+          }
+        } catch {
+          failedCount += 1;
+        }
+        continue;
+      }
 
       const candidateName = user?.fullName ?? "Candidate";
       const resumeSkills =
@@ -519,7 +613,7 @@ export async function runJobDiscoveryForUser(
       data: {
         userId,
         category: "DISCOVERY",
-        title: `${triggerType === "MANUAL" ? "Manual" : "Hourly"} job discovery completed`,
+        title: `${triggerType === "MANUAL" ? "Manual" : "Scheduled 30-min"} job sync completed`,
         description: `Inserted ${newJobsInserted} new jobs (${last24HoursCount} in 24h), skipped ${duplicatesSkipped} duplicates, queued ${queuedApplications} matches, sent ${recruiterEmailsSent} recruiter emails.`,
         status:
           failedCount > 0 || newJobsInserted > 0 ? "ATTENTION" : "COMPLETED",
@@ -548,8 +642,20 @@ export async function runJobDiscoveryForUser(
     return savedRun;
   });
 
+  await prisma.jobSyncLog.update({
+    where: { id: syncLog.id },
+    data: {
+      status: "COMPLETED",
+      completedAt: new Date(),
+      jobsFetched: candidateJobs.length,
+      newJobsInserted,
+      duplicatesSkipped,
+    },
+  });
+
   return {
     runId: run.id,
+    syncLogId: syncLog.id,
     triggerType,
     totalFetched: run.totalFetched,
     newJobsInserted: run.newJobsInserted,
@@ -562,4 +668,20 @@ export async function runJobDiscoveryForUser(
     sourceStatuses,
     createdAt: run.createdAt,
   };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    await prisma.jobSyncLog
+      .update({
+        where: { id: syncLog.id },
+        data: {
+          status: "FAILED",
+          completedAt: new Date(),
+          errors: errMsg.slice(0, 1000),
+        },
+      })
+      .catch(() => undefined);
+    throw err;
+  } finally {
+    activeDiscoveryUsers.delete(userId);
+  }
 }

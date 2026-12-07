@@ -17,6 +17,10 @@ import {
   sendApprovedEmailReply,
   syncGmailMessages,
 } from "../services/gmail/gmail.service";
+import {
+  classifyEmployerEmail,
+  generateSuggestedReply,
+} from "../services/gmail/email-classifier";
 
 export const emailsRouter = Router();
 
@@ -164,6 +168,77 @@ emailsRouter.post(
         success: true,
         data: { gmail, stats },
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+emailsRouter.get("/classification", async (req, res, next) => {
+  try {
+    const userId = req.user!.id;
+    const grouped = await prisma.emailMessage.groupBy({
+      by: ["category"],
+      where: { userId },
+      _count: { _all: true },
+    });
+    const counts: Record<string, number> = {};
+    for (const row of grouped) counts[row.category] = row._count._all;
+    res.json({ success: true, data: { counts } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+emailsRouter.post(
+  "/:id/generate-reply",
+  validate({ params: z.object({ id: z.string().min(1) }) }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { id } = req.validated!.params as { id: string };
+      const [emailMsg, user] = await Promise.all([
+        prisma.emailMessage.findFirst({
+          where: { id, userId },
+          include: {
+            application: {
+              include: { job: { include: { company: true } } },
+            },
+          },
+        }),
+        prisma.user.findUnique({
+          where: { id: userId },
+          select: { fullName: true },
+        }),
+      ]);
+      if (!emailMsg) throw new NotFoundError("Email message not found");
+
+      const classification = classifyEmployerEmail({
+        subject: emailMsg.subject,
+        body: emailMsg.bodyPreview,
+        sender: emailMsg.sender,
+      });
+
+      const suggestedReply = generateSuggestedReply({
+        candidateName: user?.fullName ?? "Candidate",
+        category: classification.category,
+        companyName:
+          emailMsg.application?.companyName ??
+          emailMsg.application?.job.company.name ??
+          null,
+        jobTitle:
+          emailMsg.application?.jobTitle ??
+          emailMsg.application?.job.title ??
+          null,
+        subject: emailMsg.subject,
+      });
+
+      const updated = await prisma.emailMessage.update({
+        where: { id },
+        data: { suggestedReply },
+      });
+
+      res.json({ success: true, data: updated });
     } catch (err) {
       next(err);
     }

@@ -21,14 +21,23 @@ enum JobStatus {
 }
 
 enum ApplicationStatus {
+  DISCOVERED
+  MATCHED
   SAVED
   READY_TO_APPLY
   PENDING_APPROVAL
+  APPLYING
+  SUBMITTED
+  CONFIRMED
   APPLIED
+  NEEDS_ATTENTION
   UNDER_REVIEW
+  SHORTLISTED
   INTERVIEW
   REJECTED
+  OFFER
   SELECTED
+  WITHDRAWN
   FAILED
 }
 
@@ -55,6 +64,10 @@ enum EmailCategory {
   APPLICATION_CONFIRMATION
   INTERVIEW_INVITATION
   ASSESSMENT
+  ASSESSMENT_REQUEST
+  SHORTLISTED
+  RECRUITER_FOLLOW_UP
+  ADDITIONAL_INFORMATION
   REJECTION
   OFFER_LETTER
   OTHER
@@ -80,7 +93,10 @@ model User {
   notifications      Notification[]
   automationSettings AutomationSetting?
   discoveryRuns      DiscoveryRun[]
+  jobSyncLogs        JobSyncLog[]
   gmailConnection    GmailConnection?
+  tailoredResumes    TailoredResume[]
+  interviews         Interview[]
 
   @@index([email])
 }
@@ -89,8 +105,13 @@ model UserProfile {
   id                String    @id @default(cuid())
   userId            String    @unique
   headline          String?
+  phone             String?
   location          String?
   targetRole        String?
+  experienceYears   Float?
+  education         String?
+  noticePeriod      String?
+  currentSalary     Int?
   targetSalaryMin   Int?
   targetSalaryMax   Int?
   preferredWorkMode WorkMode? @default(REMOTE)
@@ -125,9 +146,10 @@ model Resume {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
-  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  jobMatches   JobMatch[]
-  applications Application[]
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobMatches      JobMatch[]
+  applications    Application[]
+  tailoredResumes TailoredResume[]
 
   @@index([userId])
 }
@@ -177,22 +199,27 @@ model Job {
   skills               String[]  @default([])
   source               String    @default("Manual")
   sourceUrl            String?
-  recruiterEmail       String?
-  description          String?
-  status               JobStatus @default(NEW)
-  isSaved              Boolean   @default(false)
-  postedAt             DateTime  @default(now())
-  createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  recruiterEmail         String?
+  description            String?
+  descriptionFingerprint String?
+  isExpired              Boolean   @default(false)
+  expiresAt              DateTime?
+  status                 JobStatus @default(NEW)
+  isSaved                Boolean   @default(false)
+  postedAt               DateTime  @default(now())
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 
-  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  company      Company       @relation(fields: [companyId], references: [id], onDelete: Restrict)
-  jobMatches   JobMatch[]
-  applications Application[]
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  jobMatches      JobMatch[]
+  applications    Application[]
+  tailoredResumes TailoredResume[]
 
   @@unique([userId, source, externalId])
   @@index([userId, status])
   @@index([userId, postedAt])
+  @@index([userId, descriptionFingerprint])
   @@index([companyId])
   @@index([postedAt])
 }
@@ -215,6 +242,25 @@ model DiscoveryRun {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+model JobSyncLog {
+  id                String    @id @default(cuid())
+  userId            String
+  triggerType       String    @default("MANUAL")
+  status            String    @default("RUNNING")
+  startedAt         DateTime  @default(now())
+  completedAt       DateTime?
+  jobsFetched       Int       @default(0)
+  newJobsInserted   Int       @default(0)
+  duplicatesSkipped Int       @default(0)
+  errors            String?
+  createdAt         DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, startedAt])
+  @@index([userId, status])
 }
 
 model JobMatch {
@@ -256,6 +302,9 @@ model Application {
   coverLetter           String?
   screeningAnswers      Json?
   submissionChannel     String?
+  applicationSource     String?
+  matchScore            Int?
+  confirmationRef       String?
   submissionConfirmed   Boolean           @default(false)
   submissionConfirmedAt DateTime?
   approvedByUser        Boolean           @default(false)
@@ -271,6 +320,7 @@ model Application {
   resume        Resume?          @relation(fields: [resumeId], references: [id], onDelete: SetNull)
   logs          ApplicationLog[]
   emailMessages EmailMessage[]
+  interviews    Interview[]
 
   @@index([userId, status])
   @@index([jobId])
@@ -359,14 +409,60 @@ model AutomationSetting {
   id                         String   @id @default(cuid())
   userId                     String   @unique
   autoDiscoverJobs           Boolean  @default(false)
+  autoApplyEnabled           Boolean  @default(false)
   autoTailorResume           Boolean  @default(false)
   requireApprovalBeforeApply Boolean  @default(true)
   dailyApplicationLimit      Int      @default(10)
-  minMatchScore              Int      @default(80)
+  minMatchScore              Int      @default(75)
+  preferredLocations         String[] @default(["Surat", "Ahmedabad", "Gujarat", "India", "Remote", "Hybrid", "Onsite"])
+  preferredRoles             String[] @default(["React.js Developer", "Next.js Developer", "Node.js Developer", "MERN Stack Developer", "Full Stack Developer", "Frontend Developer", "Junior Software Engineer"])
+  primaryResumeId            String?
   emailNotifications         Boolean  @default(true)
   compactDensity             Boolean  @default(false)
   timezone                   String   @default("Asia/Kolkata")
   updatedAt                  DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model TailoredResume {
+  id              String   @id @default(cuid())
+  userId          String
+  resumeId        String
+  jobId           String
+  tailoredSummary String
+  highlightedSkills String[] @default([])
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resume Resume @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+  job    Job    @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, jobId])
+  @@index([userId, resumeId])
+}
+
+model Interview {
+  id             String   @id @default(cuid())
+  userId         String
+  applicationId  String?
+  companyName    String
+  jobTitle       String
+  interviewDate  String?
+  interviewTime  String?
+  timezone       String?  @default("Asia/Kolkata")
+  interviewType  String?
+  meetingLink    String?
+  recruiterName  String?
+  recruiterEmail String?
+  sourceEmailId  String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  application Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([applicationId])
 }
