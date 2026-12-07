@@ -17,6 +17,24 @@ export function setWebSearchFetchForTests(fn: WebSearchFetchFn | null) {
   webSearchFetchOverride = fn;
 }
 
+function normalizeSearchTokens(rawQuery: string): string[] {
+  const cleaned = rawQuery
+    .toLowerCase()
+    .replace(/\b(react\.?js)\b/g, "react")
+    .replace(/\b(node\.?js)\b/g, "node")
+    .replace(/\b(next\.?js)\b/g, "next")
+    .replace(/\b(find|all|jobs|worldwide|posted|today|search|for|in|me|the|a|an|with|developers?)\b/g, " ")
+    .replace(/[^a-z0-9+#.\s-]/g, " ")
+    .trim();
+
+  const tokens = cleaned
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+
+  return [...new Set(tokens)].slice(0, 5);
+}
+
 async function runWebSearch(query: string, maxResults = 8) {
   const httpFetch = webSearchFetchOverride ?? fetch;
 
@@ -77,10 +95,109 @@ async function runWebSearch(query: string, maxResults = 8) {
     };
   }
 
+  // Live public job & web search fallback (no API key required)
+  const tokens = normalizeSearchTokens(query);
+  const searchTerm = tokens.join(" ") || query.slice(0, 60);
+  const results: Array<{
+    title: string;
+    company?: string;
+    url: string;
+    snippet: string;
+    location?: string;
+    source: string;
+    verifiedApplicationUrl: boolean;
+  }> = [];
+
+  const [remotiveRes, arbeitnowRes, hnRes] = await Promise.allSettled([
+    httpFetch(
+      `https://remotive.com/api/remote-jobs?search=${encodeURIComponent(searchTerm)}&limit=${maxResults}`,
+      { signal: AbortSignal.timeout(8_000) }
+    ),
+    httpFetch("https://www.arbeitnow.com/api/job-board-api", {
+      signal: AbortSignal.timeout(8_000),
+    }),
+    httpFetch(
+      `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(`${searchTerm} hiring`)}&tags=story&hitsPerPage=6`,
+      { signal: AbortSignal.timeout(8_000) }
+    ),
+  ]);
+
+  if (remotiveRes.status === "fulfilled" && remotiveRes.value.ok) {
+    const data = (await remotiveRes.value.json()) as {
+      jobs?: Array<{
+        title?: string;
+        company_name?: string;
+        url?: string;
+        candidate_required_location?: string;
+        description?: string;
+      }>;
+    };
+    for (const j of (data.jobs ?? []).slice(0, Math.ceil(maxResults / 2))) {
+      if (!j.title || !j.url) continue;
+      results.push({
+        title: `${j.title}${j.company_name ? ` — ${j.company_name}` : ""}`,
+        company: j.company_name,
+        url: j.url,
+        location: j.candidate_required_location || "Remote",
+        snippet: (j.description ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 220),
+        source: "Remotive",
+        verifiedApplicationUrl: true,
+      });
+    }
+  }
+
+  if (arbeitnowRes.status === "fulfilled" && arbeitnowRes.value.ok) {
+    const data = (await arbeitnowRes.value.json()) as {
+      data?: Array<{
+        title?: string;
+        company_name?: string;
+        url?: string;
+        location?: string;
+        description?: string;
+      }>;
+    };
+    const matched = (data.data ?? []).filter((j) => {
+      if (tokens.length === 0) return true;
+      const hay = `${j.title ?? ""} ${j.description ?? ""}`.toLowerCase();
+      return tokens.some((t) => hay.includes(t));
+    });
+    for (const j of matched.slice(0, Math.ceil(maxResults / 2))) {
+      if (!j.title || !j.url) continue;
+      results.push({
+        title: `${j.title}${j.company_name ? ` — ${j.company_name}` : ""}`,
+        company: j.company_name,
+        url: j.url,
+        location: j.location || "Worldwide",
+        snippet: (j.description ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 220),
+        source: "Arbeitnow",
+        verifiedApplicationUrl: true,
+      });
+    }
+  }
+
+  if (hnRes.status === "fulfilled" && hnRes.value.ok && results.length < maxResults) {
+    const data = (await hnRes.value.json()) as {
+      hits?: Array<{ title?: string; url?: string; objectID?: string }>;
+    };
+    for (const h of data.hits ?? []) {
+      if (!h.title) continue;
+      const url = h.url || (h.objectID ? `https://news.ycombinator.com/item?id=${h.objectID}` : "");
+      if (!url) continue;
+      results.push({
+        title: h.title,
+        url,
+        snippet: "Hacker News hiring / tech discussion result",
+        source: "Hacker News",
+        verifiedApplicationUrl: /greenhouse\.io|lever\.co|ashbyhq\.com|jobs\.|careers\./i.test(url),
+      });
+    }
+  }
+
   return {
-    provider: "unconfigured",
-    note: "Set TAVILY_API_KEY or BRAVE_SEARCH_API_KEY in backend/.env for live web search; using existing PostgreSQL & authorized job discovery sources.",
-    results: [],
+    provider: "live-public-web",
+    query: searchTerm,
+    count: results.slice(0, maxResults).length,
+    results: results.slice(0, maxResults),
   };
 }
 
@@ -143,6 +260,7 @@ export const AGENT_TOOL_REGISTRY: Record<string, AgentToolDefinition> = {
         workMode?: "REMOTE" | "HYBRID" | "ONSITE";
         limit?: number;
       };
+      const tokens = query ? normalizeSearchTokens(query) : [];
       const jobs = await prisma.job.findMany({
         where: {
           userId,
@@ -151,14 +269,23 @@ export const AGENT_TOOL_REGISTRY: Record<string, AgentToolDefinition> = {
           ...(location
             ? { location: { contains: location, mode: "insensitive" } }
             : {}),
-          ...(query
+          ...(tokens.length > 0
             ? {
-                OR: [
-                  { title: { contains: query, mode: "insensitive" } },
-                  { company: { name: { contains: query, mode: "insensitive" } } },
-                ],
+                OR: tokens.flatMap((token) => [
+                  { title: { contains: token, mode: "insensitive" as const } },
+                  { description: { contains: token, mode: "insensitive" as const } },
+                  { company: { name: { contains: token, mode: "insensitive" as const } } },
+                ]),
               }
-            : {}),
+            : query
+              ? {
+                  OR: [
+                    { title: { contains: query, mode: "insensitive" } },
+                    { description: { contains: query, mode: "insensitive" } },
+                    { company: { name: { contains: query, mode: "insensitive" } } },
+                  ],
+                }
+              : {}),
         },
         select: {
           id: true,

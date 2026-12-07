@@ -144,6 +144,22 @@ export async function executeAgentPlan(params: {
       if (keys.length > 0) {
         summaryParts.push(`• ${o.toolName}: ${keys.join(", ")}`);
       }
+      const list = (o.output.results ?? o.output.jobs) as
+        | Array<{ title?: string; company?: string | { name?: string }; url?: string; sourceUrl?: string; location?: string }>
+        | undefined;
+      if (Array.isArray(list) && list.length > 0) {
+        for (const item of list.slice(0, 5)) {
+          const companyName =
+            typeof item.company === "string"
+              ? item.company
+              : item.company?.name;
+          const loc = item.location ? ` (${item.location})` : "";
+          const link = item.url ?? item.sourceUrl ?? "";
+          summaryParts.push(
+            `  - ${item.title ?? "Role"}${companyName ? ` @ ${companyName}` : ""}${loc}${link ? ` — ${link}` : ""}`
+          );
+        }
+      }
     }
   }
 

@@ -1,10 +1,64 @@
 import { Prisma } from "@prisma/client";
+import { env } from "../../config/env";
 import { NotFoundError } from "../../lib/errors";
 import { prisma } from "../../lib/prisma";
 import { buildAgentUserContext } from "./agent-context";
 import { executeAgentPlan } from "./agent-executor";
 import { planAgentExecution } from "./agent-planner";
-import type { AgentExecutionReport, AgentPlan } from "./agent-types";
+import type { AgentExecutionReport, AgentPlan, AgentStepOutcome } from "./agent-types";
+
+async function synthesizeAgentSummary(params: {
+  prompt: string;
+  plan: AgentPlan;
+  steps: AgentStepOutcome[];
+  fallbackSummary: string;
+}): Promise<string> {
+  if (!env.OPENAI_API_KEY || env.NODE_ENV === "test") {
+    return params.fallbackSummary;
+  }
+
+  try {
+    const compactSteps = params.steps.map((s) => ({
+      toolName: s.toolName,
+      status: s.status,
+      error: s.error,
+      output: s.output ? JSON.stringify(s.output).slice(0, 2500) : undefined,
+    }));
+
+    const res = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${env.OPENAI_API_KEY}`,
+      },
+      signal: AbortSignal.timeout(12_000),
+      body: JSON.stringify({
+        model: env.OPENAI_MODEL,
+        temperature: 0.2,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are JobPilot AI's Central Autonomous Agent. Summarize ONLY the facts, numbers, job titles, companies, and URLs returned in the tool outputs. Never invent jobs, URLs, or metrics. Keep it clear, concise, and actionable.",
+          },
+          {
+            role: "user",
+            content: `User request: ${params.prompt}\nIntent: ${params.plan.intent}\nTool results: ${JSON.stringify(compactSteps)}`,
+          },
+        ],
+      }),
+    });
+
+    if (!res.ok) return params.fallbackSummary;
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const text = data.choices?.[0]?.message?.content?.trim();
+    return text || params.fallbackSummary;
+  } catch {
+    return params.fallbackSummary;
+  }
+}
 
 export async function runAgentChat(params: {
   userId: string;
@@ -65,6 +119,13 @@ export async function runAgentChat(params: {
     confirmExternal: params.confirmExternal,
   });
 
+  const finalSummary = await synthesizeAgentSummary({
+    prompt: params.message,
+    plan,
+    steps: exec.steps,
+    fallbackSummary: exec.summary,
+  });
+
   const durationMs = Date.now() - startedAt;
 
   await prisma.agentTask.update({
@@ -74,7 +135,7 @@ export async function runAgentChat(params: {
       stepsExecuted: exec.steps.length,
       durationMs,
       completedAt: new Date(),
-      result: { summary: exec.summary, steps: exec.steps } as unknown as Prisma.InputJsonValue,
+      result: { summary: finalSummary, steps: exec.steps } as unknown as Prisma.InputJsonValue,
     },
   });
 
@@ -83,7 +144,7 @@ export async function runAgentChat(params: {
       conversationId,
       userId: params.userId,
       role: "assistant",
-      content: exec.summary,
+      content: finalSummary,
       toolCalls: exec.steps as unknown as Prisma.InputJsonValue,
     },
   });
@@ -98,7 +159,7 @@ export async function runAgentChat(params: {
     conversationId,
     intent: plan.intent,
     status: exec.status,
-    summary: exec.summary,
+    summary: finalSummary,
     steps: exec.steps,
     durationMs,
   };
