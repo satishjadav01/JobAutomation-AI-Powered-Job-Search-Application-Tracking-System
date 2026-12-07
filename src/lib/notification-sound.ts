@@ -3,16 +3,16 @@
 const SOUND_ENABLED_KEY = "jobpilot_notification_sound";
 const TONE_PRESET_KEY = "jobpilot_notification_tone";
 
-export type NotificationTonePreset = "ring" | "chime" | "bell" | "alert";
+export type NotificationTonePreset = "chime" | "ring" | "bell" | "pop";
 
 export const NOTIFICATION_TONES: Array<{
   id: NotificationTonePreset;
   label: string;
 }> = [
-  { id: "ring", label: "Classic Ring" },
-  { id: "chime", label: "Modern Chime" },
-  { id: "bell", label: "Soft Bell" },
-  { id: "alert", label: "Urgent Alert" },
+  { id: "chime", label: "Crystal Chime" },
+  { id: "pop", label: "Soft Pop" },
+  { id: "ring", label: "Double Ring" },
+  { id: "bell", label: "Warm Bell" },
 ];
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -51,15 +51,15 @@ export function setNotificationSoundEnabled(enabled: boolean): void {
 }
 
 export function getNotificationTonePreset(): NotificationTonePreset {
-  if (typeof window === "undefined") return "ring";
+  if (typeof window === "undefined") return "chime";
   try {
     const val = window.localStorage.getItem(TONE_PRESET_KEY);
-    if (val === "ring" || val === "chime" || val === "bell" || val === "alert") {
+    if (val === "chime" || val === "ring" || val === "bell" || val === "pop") {
       return val;
     }
-    return "ring";
+    return "chime";
   } catch {
-    return "ring";
+    return "chime";
   }
 }
 
@@ -91,47 +91,47 @@ export function primeNotificationAudio(): void {
   window.addEventListener("keydown", unlock, { passive: true });
 }
 
-interface ToneNote {
+interface HarmonicNote {
   freq: number;
   start: number;
   duration: number;
   gain: number;
-  type?: OscillatorType;
+  overtoneGain?: number;
 }
 
-function getNotesForPreset(preset: NotificationTonePreset): ToneNote[] {
+function getNotesForPreset(preset: NotificationTonePreset): HarmonicNote[] {
   switch (preset) {
-    case "ring":
-      // Clear double-ring notification tone
-      return [
-        { freq: 1046.5, start: 0, duration: 0.16, gain: 0.32, type: "triangle" },
-        { freq: 1318.51, start: 0.1, duration: 0.18, gain: 0.34, type: "triangle" },
-        { freq: 1046.5, start: 0.34, duration: 0.16, gain: 0.32, type: "triangle" },
-        { freq: 1567.98, start: 0.44, duration: 0.32, gain: 0.35, type: "triangle" },
-      ];
     case "chime":
+      // Modern studio crystal chime (E5 -> B5 -> E6)
       return [
-        { freq: 880, start: 0, duration: 0.22, gain: 0.28, type: "sine" },
-        { freq: 1174.66, start: 0.12, duration: 0.26, gain: 0.32, type: "sine" },
-        { freq: 1318.51, start: 0.24, duration: 0.42, gain: 0.3, type: "sine" },
+        { freq: 659.25, start: 0, duration: 0.35, gain: 0.3, overtoneGain: 0.1 },
+        { freq: 987.77, start: 0.09, duration: 0.38, gain: 0.32, overtoneGain: 0.1 },
+        { freq: 1318.51, start: 0.18, duration: 0.55, gain: 0.34, overtoneGain: 0.08 },
+      ];
+    case "pop":
+      // Crisp 2-note Slack/iOS style pop (G5 -> C6)
+      return [
+        { freq: 783.99, start: 0, duration: 0.18, gain: 0.34, overtoneGain: 0.08 },
+        { freq: 1046.5, start: 0.09, duration: 0.28, gain: 0.38, overtoneGain: 0.1 },
+      ];
+    case "ring":
+      // Clear double-ring chime
+      return [
+        { freq: 1046.5, start: 0, duration: 0.16, gain: 0.32, overtoneGain: 0.1 },
+        { freq: 1318.51, start: 0.1, duration: 0.2, gain: 0.34, overtoneGain: 0.1 },
+        { freq: 1046.5, start: 0.34, duration: 0.16, gain: 0.32, overtoneGain: 0.1 },
+        { freq: 1567.98, start: 0.44, duration: 0.36, gain: 0.36, overtoneGain: 0.1 },
       ];
     case "bell":
+      // Warm resonant desk bell (A5 + harmonic)
       return [
-        { freq: 987.77, start: 0, duration: 0.45, gain: 0.32, type: "sine" },
-        { freq: 1975.53, start: 0.02, duration: 0.35, gain: 0.14, type: "sine" },
-      ];
-    case "alert":
-      return [
-        { freq: 920, start: 0, duration: 0.12, gain: 0.34, type: "square" },
-        { freq: 1180, start: 0.14, duration: 0.12, gain: 0.34, type: "square" },
-        { freq: 1480, start: 0.28, duration: 0.22, gain: 0.32, type: "triangle" },
+        { freq: 880, start: 0, duration: 0.65, gain: 0.36, overtoneGain: 0.14 },
       ];
   }
 }
 
 /**
- * Plays the selected notification ringing tone using the Web Audio API.
- * Awaits AudioContext resume so it plays reliably even on the first click.
+ * Plays the selected harmonic notification tone using Web Audio API.
  */
 export async function playNotificationTone(
   force = false,
@@ -154,22 +154,36 @@ export async function playNotificationTone(
   const now = ctx.currentTime;
 
   for (const n of notes) {
+    // Fundamental sine
     const osc = ctx.createOscillator();
     const gainNode = ctx.createGain();
-    osc.type = n.type ?? "triangle";
+    osc.type = "sine";
     osc.frequency.setValueAtTime(n.freq, now + n.start);
 
     gainNode.gain.setValueAtTime(0.0001, now + n.start);
-    gainNode.gain.exponentialRampToValueAtTime(n.gain, now + n.start + 0.015);
-    gainNode.gain.exponentialRampToValueAtTime(
-      0.0001,
-      now + n.start + n.duration
-    );
+    gainNode.gain.exponentialRampToValueAtTime(n.gain, now + n.start + 0.012);
+    gainNode.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.duration);
 
     osc.connect(gainNode);
     gainNode.connect(ctx.destination);
-
     osc.start(now + n.start);
     osc.stop(now + n.start + n.duration + 0.02);
+
+    // Soft octave overtone for warmth
+    if (n.overtoneGain) {
+      const over = ctx.createOscillator();
+      const overGain = ctx.createGain();
+      over.type = "sine";
+      over.frequency.setValueAtTime(n.freq * 2, now + n.start);
+
+      overGain.gain.setValueAtTime(0.0001, now + n.start);
+      overGain.gain.exponentialRampToValueAtTime(n.overtoneGain, now + n.start + 0.01);
+      overGain.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.duration * 0.7);
+
+      over.connect(overGain);
+      overGain.connect(ctx.destination);
+      over.start(now + n.start);
+      over.stop(now + n.start + n.duration + 0.02);
+    }
   }
 }

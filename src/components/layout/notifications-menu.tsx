@@ -61,7 +61,7 @@ export function NotificationsMenu() {
   );
   const [soundEnabled, setSoundEnabled] = React.useState(true);
   const [tonePreset, setTonePreset] =
-    React.useState<NotificationTonePreset>("ring");
+    React.useState<NotificationTonePreset>("chime");
   const seenIdsRef = React.useRef<Set<string> | null>(null);
 
   React.useEffect(() => {
