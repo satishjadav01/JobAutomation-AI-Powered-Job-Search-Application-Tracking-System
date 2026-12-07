@@ -11,6 +11,7 @@ import { automationRouter } from "./routes/automation.routes";
 import { dashboardRouter } from "./routes/dashboard.routes";
 import { emailsRouter } from "./routes/emails.routes";
 import { healthRouter } from "./routes/health.routes";
+import { jobSourcesRouter } from "./routes/job-sources.routes";
 import { jobSyncRouter } from "./routes/job-sync.routes";
 import { jobsRouter } from "./routes/jobs.routes";
 import { notificationsRouter } from "./routes/notifications.routes";
@@ -37,6 +38,7 @@ export function createApp() {
   app.use("/api/resumes", resumesRouter);
   app.use("/api/jobs", jobsRouter);
   app.use("/api/job-sync", jobSyncRouter);
+  app.use("/api/job-sources", jobSourcesRouter);
   app.use("/api/automation", automationRouter);
   app.use("/api/applications", applicationsRouter);
   app.use("/api/analytics", analyticsRouter);

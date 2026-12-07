@@ -24,6 +24,7 @@ import {
 } from "./matcher";
 import {
   fetchAllAuthorizedSources,
+  inferCountryFromLocation,
   type NormalizedDiscoveredJob,
   type SourceFetchResult,
   type SourceStatus,
@@ -42,7 +43,10 @@ export interface DiscoverySummary {
   triggerType: "MANUAL" | "SCHEDULED";
   totalFetched: number;
   newJobsInserted: number;
+  jobsUpdated: number;
   duplicatesSkipped: number;
+  failedSources: number;
+  durationMs: number;
   last24HoursCount: number;
   queuedApplications: number;
   autoSubmittedCount: number;
@@ -128,6 +132,7 @@ export async function runJobDiscoveryForUser(
 
   activeDiscoveryUsers.add(userId);
   let syncLogId = "";
+  const syncStartedAtMs = Date.now();
 
   try {
     const syncLog = await prisma.jobSyncLog.create({
@@ -182,6 +187,7 @@ export async function runJobDiscoveryForUser(
   const existingJobs = await prisma.job.findMany({
     where: { userId },
     select: {
+      id: true,
       source: true,
       externalId: true,
       sourceUrl: true,
@@ -191,25 +197,27 @@ export async function runJobDiscoveryForUser(
     },
   });
 
-    const seenExternal = new Set<string>();
-    const seenUrls = new Set<string>();
+    const seenExternal = new Map<string, { id: string; fp: string | null }>();
+    const seenUrls = new Map<string, { id: string; fp: string | null }>();
     const seenSignatures = new Set<string>();
     const seenFingerprints = new Set<string>();
 
     for (const job of existingJobs) {
+      const fp = job.descriptionFingerprint ?? null;
       if (job.externalId) {
-        seenExternal.add(`${job.source}::${job.externalId}`);
+        seenExternal.set(`${job.source}::${job.externalId}`, { id: job.id, fp });
       }
       if (job.sourceUrl) {
-        seenUrls.add(job.sourceUrl.trim().toLowerCase());
+        seenUrls.set(job.sourceUrl.trim().toLowerCase(), { id: job.id, fp });
       }
       seenSignatures.add(buildDedupeSignature(job.title, job.company.name));
-      if ("descriptionFingerprint" in job && job.descriptionFingerprint) {
-        seenFingerprints.add(String(job.descriptionFingerprint));
+      if (fp) {
+        seenFingerprints.add(fp);
       }
     }
 
   let newJobsInserted = 0;
+  let jobsUpdated = 0;
   let duplicatesSkipped = 0;
   let last24HoursCount = 0;
 
@@ -235,18 +243,33 @@ export async function runJobDiscoveryForUser(
       candidate.description
     );
 
-    if (
-      seenExternal.has(extKey) ||
-      seenUrls.has(urlKey) ||
-      seenSignatures.has(sigKey) ||
-      seenFingerprints.has(descFp)
-    ) {
+    const existingRef = seenExternal.get(extKey) ?? seenUrls.get(urlKey);
+    if (existingRef) {
+      if (existingRef.fp && existingRef.fp !== descFp) {
+        await prisma.job.update({
+          where: { id: existingRef.id },
+          data: {
+            description: candidate.description,
+            descriptionFingerprint: descFp,
+            skills: candidate.skills,
+            salaryDisplay: candidate.salaryDisplay,
+          },
+        });
+        jobsUpdated += 1;
+        seenFingerprints.add(descFp);
+      } else {
+        duplicatesSkipped += 1;
+      }
+      continue;
+    }
+
+    if (seenSignatures.has(sigKey) || seenFingerprints.has(descFp)) {
       duplicatesSkipped += 1;
       continue;
     }
 
-    seenExternal.add(extKey);
-    seenUrls.add(urlKey);
+    seenExternal.set(extKey, { id: extKey, fp: descFp });
+    seenUrls.set(urlKey, { id: urlKey, fp: descFp });
     seenSignatures.add(sigKey);
     seenFingerprints.add(descFp);
 
@@ -291,6 +314,8 @@ export async function runJobDiscoveryForUser(
           externalId: candidate.externalId,
           title: candidate.title,
           location: candidate.location,
+          country:
+            candidate.country ?? inferCountryFromLocation(candidate.location),
           workMode: candidate.workMode,
           employmentType: candidate.employmentType,
           experienceRequired: candidate.experienceRequired,
@@ -317,6 +342,8 @@ export async function runJobDiscoveryForUser(
           matchScore: match.matchScore,
           matchedSkills: match.matchedSkills,
           missingSkills: match.missingSkills,
+          eligibilityStatus: match.eligible ? "ELIGIBLE" : "INELIGIBLE",
+          experienceCompatible: match.experienceCompatible,
           notes: match.matchExplanation,
         },
       });
@@ -647,6 +674,11 @@ export async function runJobDiscoveryForUser(
     return savedRun;
   });
 
+  const durationMs = Date.now() - syncStartedAtMs;
+  const failedSources = sourceStatuses.filter(
+    (s) => s.status === "unavailable"
+  ).length;
+
   await prisma.jobSyncLog.update({
     where: { id: syncLogId },
     data: {
@@ -654,7 +686,11 @@ export async function runJobDiscoveryForUser(
       completedAt: new Date(),
       jobsFetched: candidateJobs.length,
       newJobsInserted,
+      jobsUpdated,
       duplicatesSkipped,
+      failedSources,
+      durationMs,
+      sourceBreakdown: sourceStatuses as unknown as Prisma.InputJsonValue,
     },
   });
 
@@ -664,7 +700,10 @@ export async function runJobDiscoveryForUser(
     triggerType,
     totalFetched: run.totalFetched,
     newJobsInserted: run.newJobsInserted,
+    jobsUpdated,
     duplicatesSkipped: run.duplicatesSkipped,
+    failedSources,
+    durationMs,
     last24HoursCount: run.last24HoursCount,
     queuedApplications: run.queuedApplications,
     autoSubmittedCount: run.autoSubmittedCount,

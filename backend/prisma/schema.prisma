@@ -187,9 +187,10 @@ model Job {
   userId               String
   companyId            String
   externalId           String?
-  title                String
-  location             String
-  workMode             WorkMode  @default(REMOTE)
+  title                  String
+  location               String
+  country                String?   @default("India")
+  workMode               WorkMode  @default(REMOTE)
   employmentType       String    @default("Full-time")
   experienceRequired   String?
   experienceMinYears   Float?
@@ -253,7 +254,11 @@ model JobSyncLog {
   completedAt       DateTime?
   jobsFetched       Int       @default(0)
   newJobsInserted   Int       @default(0)
+  jobsUpdated       Int       @default(0)
   duplicatesSkipped Int       @default(0)
+  failedSources     Int       @default(0)
+  durationMs        Int?
+  sourceBreakdown   Json?
   errors            String?
   createdAt         DateTime  @default(now())
 
@@ -268,10 +273,14 @@ model JobMatch {
   userId        String
   jobId         String
   resumeId      String?
-  matchScore    Int
-  matchedSkills String[] @default([])
-  missingSkills String[] @default([])
-  coverLetter   String?
+  matchScore           Int
+  matchedSkills        String[] @default([])
+  missingSkills        String[] @default([])
+  eligibilityStatus    String?  @default("ELIGIBLE")
+  experienceCompatible Boolean? @default(true)
+  locationCompatible   Boolean? @default(true)
+  salaryCompatible     Boolean? @default(true)
+  coverLetter          String?
   commonAnswers Json?
   analysisMode  String?
   notes         String?
@@ -415,7 +424,12 @@ model AutomationSetting {
   dailyApplicationLimit      Int      @default(10)
   minMatchScore              Int      @default(75)
   preferredLocations         String[] @default(["Surat", "Ahmedabad", "Gujarat", "India", "Remote", "Hybrid", "Onsite"])
+  preferredCountries         String[] @default(["India", "Worldwide"])
   preferredRoles             String[] @default(["React.js Developer", "Next.js Developer", "Node.js Developer", "MERN Stack Developer", "Full Stack Developer", "Frontend Developer", "Junior Software Engineer"])
+  employmentTypes            String[] @default(["Full-time"])
+  postingDateRange           String   @default("30d")
+  allowedSources             String[] @default(["Adzuna", "Greenhouse", "Lever", "Ashby", "Remotive", "Arbeitnow"])
+  syncIntervalMinutes        Int      @default(30)
   primaryResumeId            String?
   emailNotifications         Boolean  @default(true)
   compactDensity             Boolean  @default(false)

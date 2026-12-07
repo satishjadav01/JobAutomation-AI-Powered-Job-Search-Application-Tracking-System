@@ -222,3 +222,49 @@ jobSyncRouter.post(
     }
   }
 );
+
+jobSyncRouter.post(
+  "/run",
+  validate({ body: discoverJobsSchema.optional() }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const body =
+        (req.validated?.body as z.infer<typeof discoverJobsSchema> | undefined) ??
+        {};
+      const [summary, scheduler] = await Promise.all([
+        runJobDiscoveryForUser(userId, {
+          triggerType: "MANUAL",
+          customBoards: body.customBoards,
+        }),
+        getSchedulerStatus(),
+      ]);
+      res.json({ success: true, data: { ...summary, scheduler } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+jobSyncRouter.post("/stop", async (req, res, next) => {
+  try {
+    const userId = req.user!.id;
+    await prisma.automationSetting.upsert({
+      where: { userId },
+      update: { autoDiscoverJobs: false },
+      create: { userId, autoDiscoverJobs: false },
+    });
+    const scheduler = await scheduleUserDiscovery(userId, false).catch(() =>
+      getSchedulerStatus()
+    );
+    res.json({
+      success: true,
+      data: {
+        autoSyncEnabled: false,
+        scheduler,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});

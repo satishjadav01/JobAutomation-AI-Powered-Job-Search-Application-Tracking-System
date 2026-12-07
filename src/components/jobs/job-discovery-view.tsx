@@ -41,6 +41,7 @@ interface JobRecord {
   id: string;
   title: string;
   location: string;
+  country?: string | null;
   workMode: "REMOTE" | "HYBRID" | "ONSITE";
   employmentType: string;
   experienceRequired?: string | null;
@@ -1096,6 +1097,7 @@ export function JobDiscoveryView() {
                           <span className="inline-flex items-center gap-1">
                             <MapPin className="h-3.5 w-3.5" />
                             {job.location} ({job.workMode})
+                            {job.country ? ` · ${job.country}` : ""}
                           </span>
                           <span>
                             Salary: {job.salaryDisplay ?? "Not disclosed"}

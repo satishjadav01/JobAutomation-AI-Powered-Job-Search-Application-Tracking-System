@@ -487,6 +487,128 @@ jobsRouter.get(
 );
 
 jobsRouter.get(
+  "/discovered",
+  validate({ query: listJobsQuerySchema }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { q, role, location, workMode, limit, offset } = req.validated!
+        .query as z.infer<typeof listJobsQuerySchema>;
+      const where: Prisma.JobWhereInput = {
+        userId,
+        isExpired: false,
+        ...(role ? { title: { contains: role, mode: "insensitive" } } : {}),
+        ...(location
+          ? { location: { contains: location, mode: "insensitive" } }
+          : {}),
+        ...(workMode ? { workMode } : {}),
+        ...(q
+          ? {
+              OR: [
+                { title: { contains: q, mode: "insensitive" } },
+                { company: { name: { contains: q, mode: "insensitive" } } },
+              ],
+            }
+          : {}),
+      };
+      const [items, total] = await Promise.all([
+        prisma.job.findMany({
+          where,
+          include: {
+            company: true,
+            jobMatches: { where: { userId }, take: 1 },
+            applications: {
+              where: { userId },
+              select: { id: true, status: true },
+              take: 1,
+            },
+          },
+          orderBy: { postedAt: "desc" },
+          take: limit,
+          skip: offset,
+        }),
+        prisma.job.count({ where }),
+      ]);
+      res.json({
+        success: true,
+        data: {
+          items: items.map((j) => ({
+            ...j,
+            postedWithin24h: isPostedWithinLast24Hours(j.postedAt),
+            matchLabel: j.jobMatches[0]
+              ? classifyMatchScore(j.jobMatches[0].matchScore)
+              : null,
+          })),
+          total,
+          limit,
+          offset,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+jobsRouter.get(
+  "/matches",
+  validate({ query: listJobsQuerySchema }),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const { minMatch, limit, offset } = req.validated!.query as z.infer<
+        typeof listJobsQuerySchema
+      >;
+      const where: Prisma.JobMatchWhereInput = {
+        userId,
+        matchScore: { gte: minMatch ?? 50 },
+      };
+      const [matches, total] = await Promise.all([
+        prisma.jobMatch.findMany({
+          where,
+          include: {
+            job: {
+              include: {
+                company: true,
+                applications: {
+                  where: { userId },
+                  select: { id: true, status: true },
+                  take: 1,
+                },
+              },
+            },
+          },
+          orderBy: [{ matchScore: "desc" }, { job: { postedAt: "desc" } }],
+          take: limit,
+          skip: offset,
+        }),
+        prisma.jobMatch.count({ where }),
+      ]);
+      res.json({
+        success: true,
+        data: {
+          items: matches.map((m) => ({
+            ...m.job,
+            matchScore: m.matchScore,
+            matchLabel: classifyMatchScore(m.matchScore),
+            eligibilityStatus: m.eligibilityStatus,
+            experienceCompatible: m.experienceCompatible,
+            matchedSkills: m.matchedSkills,
+            missingSkills: m.missingSkills,
+            postedWithin24h: isPostedWithinLast24Hours(m.job.postedAt),
+          })),
+          total,
+          limit,
+          offset,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+jobsRouter.get(
   "/:id",
   validate({ params: z.object({ id: z.string().min(1) }) }),
   async (req, res, next) => {

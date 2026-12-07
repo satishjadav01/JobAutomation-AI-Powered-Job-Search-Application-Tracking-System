@@ -113,16 +113,28 @@ function mapGmailAuthError(
   );
 }
 
-function createSmtpTransporter(
+async function resolveIpv4Host(hostname: string): Promise<string> {
+  try {
+    const addresses = await dns.promises.resolve4(hostname);
+    if (addresses.length > 0) return addresses[0];
+  } catch {
+    // Fallback to hostname if resolve4 fails
+  }
+  return hostname;
+}
+
+async function createSmtpTransporter(
   gmailAddress: string,
   appPassword: string,
   port: 465 | 587 = 465,
 ) {
+  const hostIp = await resolveIpv4Host("smtp.gmail.com");
   return nodemailer.createTransport({
-    host: "smtp.gmail.com",
+    host: hostIp,
     port,
     secure: port === 465,
     requireTLS: port === 587,
+    tls: { servername: "smtp.gmail.com" },
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     socketTimeout: 20_000,
@@ -149,7 +161,7 @@ async function verifySmtpWithFallback(
   gmailAddress: string,
   appPassword: string,
 ): Promise<void> {
-  const smtp465 = createSmtpTransporter(gmailAddress, appPassword, 465);
+  const smtp465 = await createSmtpTransporter(gmailAddress, appPassword, 465);
   try {
     await smtp465.verify();
     return;
@@ -162,7 +174,7 @@ async function verifySmtpWithFallback(
   }
 
   // Fallback to STARTTLS port 587 if port 465 is blocked/throttled
-  const smtp587 = createSmtpTransporter(gmailAddress, appPassword, 587);
+  const smtp587 = await createSmtpTransporter(gmailAddress, appPassword, 587);
   try {
     await smtp587.verify();
   } finally {
@@ -170,9 +182,10 @@ async function verifySmtpWithFallback(
   }
 }
 
-function createImapClient(gmailAddress: string, appPassword: string) {
+async function createImapClient(gmailAddress: string, appPassword: string) {
+  const hostIp = await resolveIpv4Host("imap.gmail.com");
   return new ImapFlow({
-    host: "imap.gmail.com",
+    host: hostIp,
     port: 993,
     secure: true,
     servername: "imap.gmail.com",
@@ -197,7 +210,7 @@ const defaultTransport: AppPasswordTransport = {
     }
 
     const verifyImap = async () => {
-      const imap = createImapClient(gmailAddress, cleanPassword);
+      const imap = await createImapClient(gmailAddress, cleanPassword);
       try {
         await imap.connect();
         await imap.logout().catch(() => {});
@@ -239,7 +252,7 @@ const defaultTransport: AppPasswordTransport = {
     existingMessageIds,
   }) {
     const cleanPassword = normalizeAppPassword(appPassword);
-    const imap = createImapClient(gmailAddress, cleanPassword);
+    const imap = await createImapClient(gmailAddress, cleanPassword);
 
     try {
       await imap.connect();
@@ -386,7 +399,7 @@ const defaultTransport: AppPasswordTransport = {
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
     };
 
-    const smtp465 = createSmtpTransporter(gmailAddress, cleanPassword, 465);
+    const smtp465 = await createSmtpTransporter(gmailAddress, cleanPassword, 465);
     try {
       const info = await smtp465.sendMail(mailOptions);
       return { messageId: info.messageId };
@@ -398,7 +411,7 @@ const defaultTransport: AppPasswordTransport = {
       smtp465.close();
     }
 
-    const smtp587 = createSmtpTransporter(gmailAddress, cleanPassword, 587);
+    const smtp587 = await createSmtpTransporter(gmailAddress, cleanPassword, 587);
     try {
       const info = await smtp587.sendMail(mailOptions);
       return { messageId: info.messageId };
