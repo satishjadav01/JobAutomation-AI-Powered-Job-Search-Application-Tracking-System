@@ -378,7 +378,7 @@ function AgentViewInner() {
       ) : (
         <>
           {/* Navigation Tabs */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
             {[
               { id: "chat" as const, label: "Agent Chat", icon: MessageSquare },
               { id: "companies" as const, label: "Company Intelligence", icon: Building2 },
@@ -405,9 +405,9 @@ function AgentViewInner() {
           </div>
 
           {tab === "chat" ? (
-            <div className="grid gap-6 lg:grid-cols-12">
+            <div className="grid gap-4 sm:gap-6 lg:grid-cols-12">
               {/* Conversations Sidebar */}
-              <Card className="lg:col-span-3">
+              <Card className="order-3 lg:order-1 lg:col-span-3">
                 <CardHeader className="pb-3">
                   <CardTitle className="text-sm">Sessions</CardTitle>
                   <CardDescription className="text-xs">
@@ -452,7 +452,7 @@ function AgentViewInner() {
               </Card>
 
               {/* Main Chat Panel */}
-              <Card className="lg:col-span-6">
+              <Card className="order-1 lg:order-2 lg:col-span-6">
                 <CardHeader className="border-b pb-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -637,7 +637,7 @@ function AgentViewInner() {
               </Card>
 
               {/* Live Agent Activity Panel */}
-              <Card className="lg:col-span-3">
+              <Card className="order-2 lg:order-3 lg:col-span-3">
                 <CardHeader className="pb-3">
                   <CardTitle className="flex items-center gap-2 text-sm">
                     <Activity className="h-4 w-4 text-primary" />

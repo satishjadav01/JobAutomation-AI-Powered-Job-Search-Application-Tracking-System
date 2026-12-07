@@ -15,6 +15,11 @@ export const metadata: Metadata = {
     icon: "/jobpilot-logo.png",
     apple: "/jobpilot-logo.png",
   },
+  appleWebApp: {
+    capable: true,
+    title: "JobPilot AI",
+    statusBarStyle: "black-translucent",
+  },
 };
 
 export default function RootLayout({
