@@ -70,9 +70,14 @@ dashboardRouter.get(
             userId,
             ...(cutoff ? { postedAt: { gte: cutoff } } : {}),
           },
+          omit: { description: true },
           include: {
             company: true,
-            jobMatches: { where: { userId }, take: 1 },
+            jobMatches: {
+              where: { userId },
+              select: { matchScore: true, matchedSkills: true },
+              take: 1,
+            },
           },
           orderBy: { postedAt: "desc" },
         }),
@@ -81,8 +86,16 @@ dashboardRouter.get(
             userId,
             ...(cutoff ? { appliedAt: { gte: cutoff } } : {}),
           },
+          omit: {
+            coverLetter: true,
+            outreachBody: true,
+            screeningAnswers: true,
+          },
           include: {
-            job: { include: { company: true } },
+            job: {
+              omit: { description: true },
+              include: { company: true },
+            },
             resume: { select: { id: true, title: true, fileName: true } },
           },
           orderBy: { appliedAt: "desc" },
@@ -100,7 +113,17 @@ dashboardRouter.get(
           where: { userId, direction: "INBOUND" },
           include: {
             application: {
-              include: { job: { include: { company: true } } },
+              omit: {
+                coverLetter: true,
+                outreachBody: true,
+                screeningAnswers: true,
+              },
+              include: {
+                job: {
+                  omit: { description: true },
+                  include: { company: true },
+                },
+              },
             },
           },
           orderBy: { receivedAt: "desc" },
@@ -281,8 +304,8 @@ dashboardRouter.get(
             queueName: schedulerStatus.queueName,
             activeSchedulersCount: schedulerStatus.activeSchedulersCount,
           },
-          jobs,
-          applications,
+          jobs: jobs.slice(0, 25),
+          applications: applications.slice(0, 25),
           logs,
           emailStats,
           recentEmails,

@@ -19,6 +19,19 @@ interface ApiEnvelope<T> {
 }
 
 const AUTH_TOKEN_KEY = "jobpilot_auth_token";
+const GET_CACHE_TTL_MS = 15_000;
+
+interface CacheEntry {
+  expiresAt: number;
+  data: unknown;
+}
+
+const getResponseCache = new Map<string, CacheEntry>();
+const inFlightGets = new Map<string, Promise<unknown>>();
+
+export function clearApiCache(): void {
+  getResponseCache.clear();
+}
 
 export function getStoredAuthToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -31,6 +44,7 @@ export function getStoredAuthToken(): string | null {
 
 export function setStoredAuthToken(token: string | null): void {
   if (typeof window === "undefined") return;
+  clearApiCache();
   try {
     if (token) {
       window.localStorage.setItem(AUTH_TOKEN_KEY, token);
@@ -46,41 +60,77 @@ export async function apiRequest<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
+  const method = (options.method ?? "GET").toUpperCase();
   const token = getStoredAuthToken();
-  const headers = new Headers(options.headers);
-  if (!headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  if (token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
+  const cacheKey = `${token ?? "anon"}::${path}`;
 
-  const response = await fetch(`/api${path}`, {
-    ...options,
-    credentials: "include",
-    headers,
-  });
-
-  const json = (await response.json().catch(() => null)) as ApiEnvelope<T> | null;
-
-  if (!response.ok || !json?.success) {
-    if (response.status === 401 && path === "/auth/me") {
-      setStoredAuthToken(null);
+  if (method === "GET") {
+    const cached = getResponseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data as T;
     }
-    throw new ApiError(
-      json?.error?.message ?? `Request failed with status ${response.status}`,
-      response.status,
-      json?.error?.code ?? "API_ERROR"
-    );
+    const existing = inFlightGets.get(cacheKey);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+  } else {
+    clearApiCache();
   }
 
-  return json.data as T;
+  const execute = async (): Promise<T> => {
+    const headers = new Headers(options.headers);
+    if (!headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    if (token && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${token}`);
+    }
+
+    const response = await fetch(`/api${path}`, {
+      ...options,
+      credentials: "include",
+      headers,
+    });
+
+    const json = (await response.json().catch(() => null)) as ApiEnvelope<T> | null;
+
+    if (!response.ok || !json?.success) {
+      if (response.status === 401 && path === "/auth/me") {
+        setStoredAuthToken(null);
+      }
+      throw new ApiError(
+        json?.error?.message ?? `Request failed with status ${response.status}`,
+        response.status,
+        json?.error?.code ?? "API_ERROR"
+      );
+    }
+
+    if (method === "GET") {
+      getResponseCache.set(cacheKey, {
+        data: json.data,
+        expiresAt: Date.now() + GET_CACHE_TTL_MS,
+      });
+    }
+
+    return json.data as T;
+  };
+
+  if (method === "GET") {
+    const promise = execute().finally(() => {
+      inFlightGets.delete(cacheKey);
+    });
+    inFlightGets.set(cacheKey, promise);
+    return promise;
+  }
+
+  return execute();
 }
 
 export async function apiUpload<T>(
   path: string,
   formData: FormData
 ): Promise<T> {
+  clearApiCache();
   const token = getStoredAuthToken();
   const headers = new Headers();
   if (token) {
