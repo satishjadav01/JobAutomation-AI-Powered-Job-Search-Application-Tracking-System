@@ -3,6 +3,7 @@
 import * as React from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
+import { playNotificationTone } from "@/lib/notification-sound";
 import { cn } from "@/lib/utils";
 
 export type ToastVariant = "success" | "error" | "info";
@@ -20,6 +21,7 @@ interface ToastContextValue {
     description?: string;
     variant?: ToastVariant;
     durationMs?: number;
+    silent?: boolean;
   }) => void;
 }
 
@@ -38,14 +40,19 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       description,
       variant = "info",
       durationMs = 4000,
+      silent = false,
     }: {
       title: string;
       description?: string;
       variant?: ToastVariant;
       durationMs?: number;
+      silent?: boolean;
     }) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       setItems((prev) => [...prev.slice(-3), { id, title, description, variant }]);
+      if (!silent) {
+        playNotificationTone();
+      }
       window.setTimeout(() => dismiss(id), durationMs);
     },
     [dismiss]

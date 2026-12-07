@@ -17,7 +17,6 @@ async function main() {
     console.log("Seed user password refreshed:", email);
     return;
   }
-
   const user = await prisma.user.create({
     data: {
       email,

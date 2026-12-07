@@ -2,8 +2,16 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Bell, CheckCheck, Sparkles, SlidersHorizontal } from "lucide-react";
+import {
+  Bell,
+  CheckCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import { useToast } from "@/components/providers/toast-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +23,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { apiRequest } from "@/lib/api-client";
+import {
+  isNotificationSoundEnabled,
+  playNotificationTone,
+  primeNotificationAudio,
+  setNotificationSoundEnabled,
+} from "@/lib/notification-sound";
 
 interface NotificationItem {
   id: string;
@@ -36,31 +50,111 @@ const FALLBACK_NOTIFICATIONS: NotificationItem[] = [
 
 export function NotificationsMenu() {
   const { user } = useAuth();
+  const { toast } = useToast();
   const [notifications, setNotifications] = React.useState<NotificationItem[]>(
     FALLBACK_NOTIFICATIONS
   );
+  const [soundEnabled, setSoundEnabled] = React.useState(true);
+  const seenIdsRef = React.useRef<Set<string> | null>(null);
+
+  React.useEffect(() => {
+    primeNotificationAudio();
+    setSoundEnabled(isNotificationSoundEnabled());
+  }, []);
 
   React.useEffect(() => {
     if (!user) {
+      seenIdsRef.current = null;
       setNotifications(FALLBACK_NOTIFICATIONS);
       return;
     }
 
     let cancelled = false;
-    apiRequest<NotificationItem[]>("/notifications")
-      .then((items) => {
-        if (!cancelled) setNotifications(items);
-      })
-      .catch(() => {
+
+    const fetchNotifications = async () => {
+      try {
+        const items = await apiRequest<NotificationItem[]>("/notifications", {
+          cache: "no-store",
+        });
+        if (cancelled) return;
+
+        if (seenIdsRef.current === null) {
+          seenIdsRef.current = new Set(items.map((i) => i.id));
+        } else {
+          const newlyArrived = items.filter(
+            (i) => !i.isRead && !seenIdsRef.current!.has(i.id)
+          );
+          for (const item of items) {
+            seenIdsRef.current.add(item.id);
+          }
+          if (newlyArrived.length > 0) {
+            playNotificationTone();
+            const latest = newlyArrived[0];
+            toast({
+              title: latest.title,
+              description: latest.description,
+              variant: "info",
+              silent: true,
+            });
+          }
+        }
+
+        setNotifications(items);
+      } catch {
         // Keep existing state if request fails
-      });
+      }
+    };
+
+    void fetchNotifications();
+    const intervalId = window.setInterval(() => {
+      void fetchNotifications();
+    }, 20_000);
 
     return () => {
       cancelled = true;
+      window.clearInterval(intervalId);
     };
-  }, [user]);
+  }, [user, toast]);
 
   const unreadCount = notifications.filter((item) => !item.isRead).length;
+
+  const toggleSound = () => {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    setNotificationSoundEnabled(next);
+    if (next) {
+      playNotificationTone(true);
+    }
+  };
+
+  const sendTestNotification = async () => {
+    playNotificationTone(true);
+    if (user) {
+      try {
+        const created = await apiRequest<NotificationItem>(
+          "/notifications/test",
+          { method: "POST" }
+        );
+        seenIdsRef.current?.add(created.id);
+        setNotifications((prev) => [created, ...prev]);
+        toast({
+          title: created.title,
+          description: created.description,
+          variant: "success",
+          silent: true,
+        });
+        return;
+      } catch {
+        // Fallback to local toast if request fails
+      }
+    }
+    toast({
+      title: "Test Notification Alert",
+      description: "Notification ringing tone and toast popup are working.",
+      variant: "success",
+      silent: true,
+    });
+  };
 
   const markAllRead = async () => {
     setNotifications((prev) => prev.map((item) => ({ ...item, isRead: true })));
@@ -101,16 +195,40 @@ export function NotificationsMenu() {
               </Badge>
             ) : null}
           </div>
-          {unreadCount > 0 ? (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void markAllRead()}
-              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              onClick={toggleSound}
+              title={
+                soundEnabled
+                  ? "Mute notification ringing tone"
+                  : "Enable notification ringing tone"
+              }
+              aria-label={
+                soundEnabled
+                  ? "Mute notification ringing tone"
+                  : "Enable notification ringing tone"
+              }
+              className="inline-flex items-center gap-1 rounded-md border border-border/80 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
-              <CheckCheck className="h-3.5 w-3.5" />
-              Mark read
+              {soundEnabled ? (
+                <Volume2 className="h-3 w-3 text-primary" />
+              ) : (
+                <VolumeX className="h-3 w-3" />
+              )}
+              {soundEnabled ? "Tone On" : "Muted"}
             </button>
-          ) : null}
+            {unreadCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => void markAllRead()}
+                className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              >
+                <CheckCheck className="h-3.5 w-3.5" />
+                Mark read
+              </button>
+            ) : null}
+          </div>
         </div>
         <DropdownMenuSeparator className="my-0" />
         <div className="max-h-72 divide-y divide-border overflow-y-auto">
@@ -152,8 +270,15 @@ export function NotificationsMenu() {
           )}
         </div>
         <DropdownMenuSeparator className="my-0" />
-        <div className="p-1.5">
-          <DropdownMenuItem asChild className="justify-center text-xs font-medium">
+        <div className="flex items-center justify-between p-1.5">
+          <button
+            type="button"
+            onClick={() => void sendTestNotification()}
+            className="rounded px-2 py-1 text-xs font-medium text-primary hover:bg-primary/10"
+          >
+            Test notification
+          </button>
+          <DropdownMenuItem asChild className="text-xs font-medium">
             <Link href="/settings">Notification settings</Link>
           </DropdownMenuItem>
         </div>

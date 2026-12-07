@@ -57,3 +57,21 @@ notificationsRouter.post("/read-all", async (req, res, next) => {
     next(err);
   }
 });
+
+notificationsRouter.post("/test", async (req, res, next) => {
+  try {
+    const created = await prisma.notification.create({
+      data: {
+        userId: req.user!.id,
+        title: "Test Notification Alert",
+        description:
+          "Your JobPilot AI notification chime and live alert pipeline are working.",
+        href: "/dashboard",
+        isRead: false,
+      },
+    });
+    res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    next(err);
+  }
+});
