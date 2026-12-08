@@ -29,14 +29,55 @@ export interface NormalizedDiscoveredJob {
   postedAt: Date;
 }
 
+export type SourceHealthStatus =
+  | "ACTIVE"
+  | "CONFIGURATION_MISSING"
+  | "RATE_LIMITED"
+  | "API_ERROR"
+  | "NO_RESULTS"
+  | "DISABLED";
+
 export interface SourceStatus {
   sourceId: string;
   sourceName: string;
   category: "company_career_page" | "public_job_api" | "authorized_keyed_api";
   status: "available" | "unavailable";
+  health?: SourceHealthStatus;
   fetchedCount: number;
   relevantCount: number;
+  rejectedCount?: number;
+  httpStatus?: number;
+  rateLimited?: boolean;
   reason?: string;
+}
+
+export function resolveSourceHealth(s: SourceStatus): SourceHealthStatus {
+  if (s.health) return s.health;
+  if (s.status === "available") {
+    return s.fetchedCount > 0 ? "ACTIVE" : "NO_RESULTS";
+  }
+  const reason = (s.reason ?? "").toLowerCase();
+  if (reason.includes("missing") || reason.includes("not configured")) {
+    return "CONFIGURATION_MISSING";
+  }
+  if (s.rateLimited || reason.includes("429") || reason.includes("rate limit")) {
+    return "RATE_LIMITED";
+  }
+  return "API_ERROR";
+}
+
+function classifyHttpError(err: unknown): {
+  health: SourceHealthStatus;
+  httpStatus?: number;
+  rateLimited: boolean;
+  message: string;
+} {
+  const message = err instanceof Error ? err.message : String(err);
+  const statusMatch = message.match(/HTTP\s+(\d{3})/i);
+  const httpStatus = statusMatch ? Number(statusMatch[1]) : undefined;
+  const rateLimited = httpStatus === 429;
+  const health: SourceHealthStatus = rateLimited ? "RATE_LIMITED" : "API_ERROR";
+  return { health, httpStatus, rateLimited, message };
 }
 
 export interface SourceFetchResult {
@@ -1027,6 +1068,119 @@ export async function fetchJoobleJobs(): Promise<SourceFetchResult> {
   }
 }
 
+interface TheMuseResponse {
+  results?: Array<{
+    id?: number;
+    name?: string;
+    contents?: string;
+    publication_date?: string;
+    locations?: Array<{ name?: string }>;
+    company?: { name?: string };
+    refs?: { landing_page?: string };
+    levels?: Array<{ name?: string }>;
+  }>;
+  page_count?: number;
+}
+
+export async function fetchTheMuseJobs(): Promise<SourceFetchResult> {
+  const sourceId = "themuse";
+  const sourceName = "The Muse API v2";
+  try {
+    const allResults: NonNullable<TheMuseResponse["results"]> = [];
+    for (let page = 0; page < 2; page++) {
+      const qs = new URLSearchParams({
+        category: "Software Engineering",
+        page: String(page),
+        ...(env.THEMUSE_API_KEY ? { api_key: env.THEMUSE_API_KEY } : {}),
+      });
+      const res = await fetchJson<TheMuseResponse>(
+        `https://www.themuse.com/api/public/jobs?${qs.toString()}`
+      );
+      const batch = res.results ?? [];
+      allResults.push(...batch);
+      if (batch.length === 0 || (res.page_count !== undefined && page + 1 >= res.page_count)) {
+        break;
+      }
+    }
+
+    const jobs: NormalizedDiscoveredJob[] = [];
+    for (const item of allResults) {
+      if (!item.name || !item.refs?.landing_page) continue;
+      const loc =
+        item.locations?.map((l) => l.name).filter(Boolean).join(", ") ||
+        "Remote";
+      const desc = stripHtml(item.contents ?? "");
+      const workMode = inferWorkMode(loc, `${item.name} ${desc}`);
+      if (
+        !isRelevantRoleAndLocation({
+          title: item.name,
+          location: loc,
+          workMode,
+          description: desc,
+        })
+      ) {
+        continue;
+      }
+
+      const exp = extractExperience(`${item.levels?.[0]?.name ?? ""} ${desc}`);
+      jobs.push({
+        externalId: String(item.id ?? item.refs.landing_page),
+        source: "TheMuse",
+        sourceUrl: item.refs.landing_page,
+        title: item.name,
+        companyName: item.company?.name ?? "Company via The Muse",
+        location: loc,
+        country: inferCountryFromLocation(loc),
+        workMode,
+        employmentType: "FULL_TIME",
+        experienceRequired: exp.label ?? item.levels?.[0]?.name,
+        experienceMinYears: exp.minYears ?? undefined,
+        skills: extractSkills(`${item.name} ${desc}`),
+        description: desc || item.name,
+        postedAt: item.publication_date
+          ? new Date(item.publication_date)
+          : new Date(),
+      });
+    }
+
+    return {
+      status: {
+        sourceId,
+        sourceName,
+        category: "public_job_api",
+        status: "available",
+        health: allResults.length > 0 ? "ACTIVE" : "NO_RESULTS",
+        httpStatus: 200,
+        fetchedCount: allResults.length,
+        relevantCount: jobs.length,
+        rejectedCount: Math.max(0, allResults.length - jobs.length),
+      },
+      jobs,
+    };
+  } catch (err) {
+    const info = classifyHttpError(err);
+    const isForbiddenWithoutKey = info.httpStatus === 403 && !env.THEMUSE_API_KEY;
+    return {
+      status: {
+        sourceId,
+        sourceName,
+        category: "public_job_api",
+        status: "unavailable",
+        health: isForbiddenWithoutKey ? "CONFIGURATION_MISSING" : info.health,
+        httpStatus: info.httpStatus,
+        rateLimited: info.rateLimited,
+        fetchedCount: 0,
+        relevantCount: 0,
+        rejectedCount: 0,
+        reason: isForbiddenWithoutKey
+          ? "The Muse returned HTTP 403 without THEMUSE_API_KEY configured."
+          : info.message,
+      },
+      jobs: [],
+    };
+  }
+}
+
 export async function fetchAllAuthorizedSources(
   customBoards?: { provider: "lever" | "greenhouse"; token: string; name: string }[]
 ): Promise<SourceFetchResult[]> {
@@ -1038,6 +1192,7 @@ export async function fetchAllAuthorizedSources(
     fetchAshbyCareerBoard("linear", "Linear"),
     fetchRemotiveJobs(),
     fetchArbeitnowJobs(),
+    fetchTheMuseJobs(),
     fetchAdzunaIndiaJobs(),
     fetchJSearchJobs(),
     fetchUsaJobs(),

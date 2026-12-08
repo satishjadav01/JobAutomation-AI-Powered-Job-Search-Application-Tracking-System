@@ -90,28 +90,28 @@ test("Hourly cron 0 * * * *, idempotent BullMQ scheduling, auto-queueing, recrui
     await prisma.$disconnect();
   });
 
-  await t.test("30-minute cron */30 * * * * computes exact 30-minute runs in Asia/Kolkata", () => {
-    assert.equal(env.DISCOVERY_CRON, "*/30 * * * *");
+  await t.test("2-minute cron */2 * * * * computes exact 2-minute runs in Asia/Kolkata", () => {
+    assert.equal(env.DISCOVERY_CRON, "*/2 * * * *");
     assert.equal(env.APP_TIMEZONE, "Asia/Kolkata");
-    assert.equal(formatCronFrequencyLabel("*/30 * * * *"), "Every 30 Minutes");
+    assert.equal(formatCronFrequencyLabel("*/2 * * * *"), "Every 2 Minutes");
 
-    // 2026-12-06T00:45:00+05:30 -> next 30-min ticks: 01:00, 01:30, 02:00+05:30
+    // 2026-12-06T00:45:00+05:30 -> next 2-min ticks: 00:46, 00:48, 00:50+05:30
     const sample = new Date("2026-12-06T00:45:00+05:30");
-    const tick1 = getNextCronDate("*/30 * * * *", "Asia/Kolkata", sample);
-    const tick2 = getNextCronDate("*/30 * * * *", "Asia/Kolkata", tick1);
-    const tick3 = getNextCronDate("*/30 * * * *", "Asia/Kolkata", tick2);
+    const tick1 = getNextCronDate("*/2 * * * *", "Asia/Kolkata", sample);
+    const tick2 = getNextCronDate("*/2 * * * *", "Asia/Kolkata", tick1);
+    const tick3 = getNextCronDate("*/2 * * * *", "Asia/Kolkata", tick2);
 
     assert.equal(
       tick1.toISOString(),
-      new Date("2026-12-06T01:00:00+05:30").toISOString()
+      new Date("2026-12-06T00:46:00+05:30").toISOString()
     );
     assert.equal(
       tick2.toISOString(),
-      new Date("2026-12-06T01:30:00+05:30").toISOString()
+      new Date("2026-12-06T00:48:00+05:30").toISOString()
     );
     assert.equal(
       tick3.toISOString(),
-      new Date("2026-12-06T02:00:00+05:30").toISOString()
+      new Date("2026-12-06T00:50:00+05:30").toISOString()
     );
 
     assert.equal(classifyMatchScore(95), "Excellent Match");
@@ -228,7 +228,7 @@ test("Hourly cron 0 * * * *, idempotent BullMQ scheduling, auto-queueing, recrui
     }>("/health");
     assert.equal(healthRes.status, 200);
     assert.equal(healthRes.body.data?.database, "connected");
-    assert.equal(healthRes.body.data?.discoveryCron, "*/30 * * * *");
+    assert.equal(healthRes.body.data?.discoveryCron, "*/2 * * * *");
     assert.equal(healthRes.body.data?.gmailSyncCron, "*/5 * * * *");
     assert.equal(healthRes.body.data?.timezone, "Asia/Kolkata");
   });
@@ -413,8 +413,8 @@ test("Hourly cron 0 * * * *, idempotent BullMQ scheduling, auto-queueing, recrui
     const auto = dash.body.data!.automation;
     assert.ok(auto.lastDiscoveryAt);
     assert.ok(auto.nextDiscoveryAt);
-    assert.equal(auto.discoveryFrequency, "Every 30 Minutes");
-    assert.equal(auto.discoveryCron, "*/30 * * * *");
+    assert.equal(auto.discoveryFrequency, "Every 2 Minutes");
+    assert.equal(auto.discoveryCron, "*/2 * * * *");
     assert.equal(auto.timezone, "Asia/Kolkata");
     assert.equal(auto.jobsFoundToday, 2);
     assert.equal(auto.newMatchingJobs, 2);
@@ -543,8 +543,8 @@ test("Hourly cron 0 * * * *, idempotent BullMQ scheduling, auto-queueing, recrui
       };
     }>("/job-sync/status");
     assert.equal(syncStatusRes.status, 200);
-    assert.equal(syncStatusRes.body.data?.cron, "*/30 * * * *");
-    assert.equal(syncStatusRes.body.data?.frequencyLabel, "Every 30 Minutes");
+    assert.equal(syncStatusRes.body.data?.cron, "*/2 * * * *");
+    assert.equal(syncStatusRes.body.data?.frequencyLabel, "Every 2 Minutes");
     assert.equal(syncStatusRes.body.data?.latestSyncLog?.status, "COMPLETED");
     assert.equal(syncStatusRes.body.data?.stats.totalJobsFound, 2);
     assert.equal(syncStatusRes.body.data?.stats.appliedJobs, 2);

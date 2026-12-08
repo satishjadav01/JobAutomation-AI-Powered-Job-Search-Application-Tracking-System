@@ -603,3 +603,22 @@ model AgentMemory {
   @@unique([userId, key])
   @@index([userId, category])
 }
+
+model JobSourceHealth {
+  id                String    @id @default(cuid())
+  sourceId          String    @unique
+  sourceName        String
+  category          String
+  health            String    @default("ACTIVE")
+  lastAttemptedSync DateTime?
+  lastSuccessfulSync DateTime?
+  jobsFetched       Int       @default(0)
+  jobsAccepted      Int       @default(0)
+  jobsRejected      Int       @default(0)
+  apiErrors         Int       @default(0)
+  rateLimitErrors   Int       @default(0)
+  lastHttpStatus    Int?
+  lastError         String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+}

@@ -67,8 +67,21 @@ interface SourceStatus {
   sourceName: string;
   category: string;
   status: "available" | "unavailable";
+  health?:
+    | "ACTIVE"
+    | "CONFIGURATION_MISSING"
+    | "RATE_LIMITED"
+    | "API_ERROR"
+    | "NO_RESULTS"
+    | "DISABLED";
   fetchedCount: number;
   relevantCount: number;
+  rejectedCount?: number;
+  apiErrors?: number;
+  rateLimitErrors?: number;
+  lastAttemptedSync?: string | null;
+  lastSuccessfulSync?: string | null;
+  nextScheduledSync?: string | null;
   reason?: string;
 }
 
@@ -601,11 +614,11 @@ export function JobDiscoveryView() {
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <CardTitle className="text-base">
-                    Automatic 30-Min Job Sync & Integrations
+                    Automatic 2-Min Job Sync &amp; Source Monitoring
                   </CardTitle>
                   <Badge variant="outline">1.5+ yrs exp</Badge>
                   <Badge variant="outline">
-                    Surat · Ahmedabad · All India · Remote/Hybrid/Onsite
+                    Gujarat (All Modes) · India &amp; Global (Remote)
                   </Badge>
                 </div>
                 <CardDescription className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -766,36 +779,93 @@ export function JobDiscoveryView() {
                   </span>
                 </div>
 
-                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                  {discoveryStatus.sources.map((src) => (
-                    <div
-                      key={src.sourceId}
-                      className="rounded-lg border bg-background/60 p-3 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium text-foreground">
-                          {src.sourceName}
-                        </span>
-                        <Badge
-                          variant={
-                            src.status === "available"
-                              ? "success"
-                              : "destructive"
-                          }
-                          className="shrink-0 text-[10px]"
-                        >
-                          {src.status === "available"
-                            ? "Available"
-                            : "Unavailable"}
-                        </Badge>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {discoveryStatus.sources.map((src) => {
+                    const health =
+                      src.health ??
+                      (src.status === "available" ? "ACTIVE" : "API_ERROR");
+                    const rejected =
+                      src.rejectedCount ??
+                      Math.max(0, src.fetchedCount - src.relevantCount);
+                    return (
+                      <div
+                        key={src.sourceId}
+                        className="space-y-2 rounded-lg border bg-background/60 p-3 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-semibold text-foreground">
+                            {src.sourceName}
+                          </span>
+                          <Badge
+                            variant={
+                              health === "ACTIVE"
+                                ? "success"
+                                : health === "CONFIGURATION_MISSING" ||
+                                    health === "NO_RESULTS"
+                                  ? "warning"
+                                  : "destructive"
+                            }
+                            className="shrink-0 text-[10px]"
+                          >
+                            {health}
+                          </Badge>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1.5 rounded border bg-muted/20 p-2 text-[10px]">
+                          <div>
+                            <p className="text-muted-foreground">Fetched</p>
+                            <p className="font-semibold text-foreground">
+                              {src.fetchedCount}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">Accepted</p>
+                            <p className="font-semibold text-emerald-500">
+                              {src.relevantCount}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">Rejected</p>
+                            <p className="font-semibold text-foreground">
+                              {rejected}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="space-y-0.5 text-[10px] text-muted-foreground">
+                          <p>
+                            API Errors: {src.apiErrors ?? 0} · Rate-Limit:{" "}
+                            {src.rateLimitErrors ?? 0}
+                          </p>
+                          <p>
+                            Last Success:{" "}
+                            {src.lastSuccessfulSync
+                              ? new Date(
+                                  src.lastSuccessfulSync
+                                ).toLocaleTimeString("en-IN", {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })
+                              : "Never"}
+                            {" · "}Attempted:{" "}
+                            {src.lastAttemptedSync
+                              ? new Date(
+                                  src.lastAttemptedSync
+                                ).toLocaleTimeString("en-IN", {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })
+                              : "Just now"}
+                          </p>
+                          {src.reason ? (
+                            <p className="line-clamp-2 text-amber-500">
+                              {src.reason}
+                            </p>
+                          ) : null}
+                        </div>
                       </div>
-                      <p className="mt-1.5 text-[11px] text-muted-foreground">
-                        {src.status === "available"
-                          ? `Fetched ${src.fetchedCount} · Matched ${src.relevantCount}`
-                          : src.reason}
-                      </p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </CardContent>
             ) : null}

@@ -5,7 +5,10 @@ import { WorkMode } from "@prisma/client";
 import { createApp } from "../src/app";
 import { prisma } from "../src/lib/prisma";
 import { runJobDiscoveryForUser } from "../src/services/discovery/discovery.service";
-import { scoreDiscoveredJob } from "../src/services/discovery/matcher";
+import {
+  isRelevantRoleAndLocation,
+  scoreDiscoveredJob,
+} from "../src/services/discovery/matcher";
 import { inferCountryFromLocation } from "../src/services/discovery/sources";
 
 test("Global Job Discovery Engine: multi-country normalization, smart duplicate updates, hard eligibility, and APIs", async (t) => {
@@ -181,6 +184,67 @@ test("Global Job Discovery Engine: multi-country normalization, smart duplicate 
     });
     assert.equal(stopRes.status, 200);
     assert.equal(stopRes.body.data?.autoSyncEnabled, false);
+  });
+
+  await t.test("Strict role & location eligibility enforces Gujarat vs Rest-of-India/Global Remote rules", () => {
+    // Gujarat allows ONSITE, HYBRID, REMOTE
+    assert.equal(
+      isRelevantRoleAndLocation({
+        title: "React.js Developer",
+        location: "Surat, Gujarat",
+        workMode: "ONSITE",
+        description: "Build React and Next.js interfaces.",
+      }),
+      true
+    );
+    // Rest of India requires REMOTE
+    assert.equal(
+      isRelevantRoleAndLocation({
+        title: "Node.js Developer",
+        location: "Bengaluru, India",
+        workMode: "ONSITE",
+        description: "Node.js backend services.",
+      }),
+      false
+    );
+    assert.equal(
+      isRelevantRoleAndLocation({
+        title: "MERN Stack Developer",
+        location: "Remote India",
+        workMode: "REMOTE",
+        description: "MongoDB, Express, React, Node.js",
+      }),
+      true
+    );
+    // Outside India requires REMOTE
+    assert.equal(
+      isRelevantRoleAndLocation({
+        title: "Python Developer",
+        location: "Berlin, Germany",
+        workMode: "HYBRID",
+        description: "Python backend APIs",
+      }),
+      false
+    );
+    assert.equal(
+      isRelevantRoleAndLocation({
+        title: "Full Stack Developer",
+        location: "Remote Worldwide",
+        workMode: "REMOTE",
+        description: "Next.js and Node.js",
+      }),
+      true
+    );
+    // Non-dev role rejected
+    assert.equal(
+      isRelevantRoleAndLocation({
+        title: "Technical Recruiter",
+        location: "Surat, Gujarat",
+        workMode: "ONSITE",
+        description: "Hiring React developers",
+      }),
+      false
+    );
   });
 });
 

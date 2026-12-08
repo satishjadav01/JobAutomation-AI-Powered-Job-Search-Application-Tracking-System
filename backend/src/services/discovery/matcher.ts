@@ -221,6 +221,31 @@ export function extractInrSalary(text: string): {
   return {};
 }
 
+const GUJARAT_LOCATION_KEYWORDS = [
+  "gujarat",
+  "surat",
+  "ahmedabad",
+  "vadodara",
+  "baroda",
+  "rajkot",
+  "gandhinagar",
+  "bhavnagar",
+  "jamnagar",
+];
+
+const STRICT_ALLOWED_ROLE_PATTERNS = [
+  /\bfull[- ]?stack\b/i,
+  /\bmern\b/i,
+  /\breact(\.js|js)?\b/i,
+  /\bnode(\.js|js)?\b/i,
+  /\bnext(\.js|js)?\b/i,
+  /\bpython\b/i,
+  /\b(junior|associate)\s+software\s+(engineer|developer)\b/i,
+  /\bsoftware\s+engineer\b/i,
+  /\bfront[- ]?end\s+(developer|engineer)\b/i,
+  /\bback[- ]?end\s+(developer|engineer)\b/i,
+];
+
 export function isRelevantRoleAndLocation(params: {
   title: string;
   location: string;
@@ -229,26 +254,44 @@ export function isRelevantRoleAndLocation(params: {
 }): boolean {
   const titleLower = params.title.toLowerCase();
   const fullText = `${params.title} ${params.description}`.toLowerCase();
-  const locLower = params.location.toLowerCase();
+  const locLower = params.location.trim().toLowerCase();
 
-  const matchesRole = ROLE_KEYWORDS.some(
-    (kw) => titleLower.includes(kw) || fullText.includes(kw)
-  );
-
-  // Exclude unrelated non-dev roles unless title specifically matches dev keywords
-  const isSoftwareRole =
-    matchesRole &&
-    !/sales|recruiter|hr |marketing|account executive|customer support|finance/i.test(
+  // Exclude unrelated non-dev roles immediately
+  if (
+    /sales|recruiter|hr |human resource|marketing|account executive|customer support|finance|content writer|copywriter|graphic designer|data entry/i.test(
       titleLower
-    );
+    )
+  ) {
+    return false;
+  }
 
-  if (!isSoftwareRole) return false;
+  // Must match one of the 9 allowed developer role families
+  const matchesAllowedRole = STRICT_ALLOWED_ROLE_PATTERNS.some(
+    (pattern) => pattern.test(titleLower) || pattern.test(fullText)
+  );
+  if (!matchesAllowedRole) {
+    return false;
+  }
 
-  const isIndiaOrRemote =
+  // Unknown or unspecified location/workMode without Remote -> reject
+  if (!locLower || locLower === "unknown" || locLower === "unspecified") {
+    return params.workMode === "REMOTE";
+  }
+
+  // Gujarat: allow ONSITE, REMOTE, HYBRID
+  if (GUJARAT_LOCATION_KEYWORDS.some((city) => locLower.includes(city))) {
+    return true;
+  }
+
+  // Rest of India or Outside India: REMOTE only
+  const isRemote =
     params.workMode === "REMOTE" ||
-    INDIAN_CITY_KEYWORDS.some((city) => locLower.includes(city));
+    locLower.includes("remote") ||
+    locLower.includes("work from home") ||
+    locLower.includes("worldwide") ||
+    locLower.includes("anywhere");
 
-  return isIndiaOrRemote;
+  return isRemote;
 }
 
 export type MatchClassification =

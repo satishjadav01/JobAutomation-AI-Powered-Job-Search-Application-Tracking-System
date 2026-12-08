@@ -26,6 +26,7 @@ import {
 import {
   fetchAllAuthorizedSources,
   inferCountryFromLocation,
+  resolveSourceHealth,
   type NormalizedDiscoveredJob,
   type SourceFetchResult,
   type SourceStatus,
@@ -179,6 +180,56 @@ export async function runJobDiscoveryForUser(
       (await fetchAllAuthorizedSources(options.customBoards));
 
     const sourceStatuses = sourceResults.map((r) => r.status);
+    const attemptNow = new Date();
+
+    // Persist per-source health telemetry
+    await Promise.all(
+      sourceStatuses
+        .filter((s) => Boolean(s?.sourceId && s?.sourceName))
+        .map((s) => {
+        const health = resolveSourceHealth(s);
+        const isApiError = health === "API_ERROR";
+        const isRateLimit = health === "RATE_LIMITED";
+        const isSuccess = health === "ACTIVE" || health === "NO_RESULTS";
+        const rejectedCount =
+          s.rejectedCount ?? Math.max(0, s.fetchedCount - s.relevantCount);
+
+        return prisma.jobSourceHealth
+          .upsert({
+            where: { sourceId: s.sourceId },
+            create: {
+              sourceId: s.sourceId,
+              sourceName: s.sourceName,
+              category: s.category,
+              health,
+              lastAttemptedSync: attemptNow,
+              lastSuccessfulSync: isSuccess ? attemptNow : null,
+              jobsFetched: s.fetchedCount,
+              jobsAccepted: s.relevantCount,
+              jobsRejected: rejectedCount,
+              apiErrors: isApiError ? 1 : 0,
+              rateLimitErrors: isRateLimit ? 1 : 0,
+              lastHttpStatus: s.httpStatus ?? null,
+              lastError: s.reason ?? null,
+            },
+            update: {
+              sourceName: s.sourceName,
+              category: s.category,
+              health,
+              lastAttemptedSync: attemptNow,
+              ...(isSuccess ? { lastSuccessfulSync: attemptNow } : {}),
+              jobsFetched: s.fetchedCount,
+              jobsAccepted: s.relevantCount,
+              jobsRejected: rejectedCount,
+              ...(isApiError ? { apiErrors: { increment: 1 } } : {}),
+              ...(isRateLimit ? { rateLimitErrors: { increment: 1 } } : {}),
+              lastHttpStatus: s.httpStatus ?? null,
+              lastError: s.reason ?? null,
+            },
+          })
+          .catch(() => undefined);
+      })
+    );
     // Prioritize jobs posted within the last 24 hours by sorting newest first
     const candidateJobs: NormalizedDiscoveredJob[] = sourceResults
       .flatMap((r) => r.jobs)

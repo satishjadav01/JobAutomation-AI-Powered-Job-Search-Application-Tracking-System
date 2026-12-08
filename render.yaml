@@ -19,7 +19,7 @@ services:
       - key: SEPARATE_WORKER
         value: "true"
       - key: DISCOVERY_CRON
-        value: "*/30 * * * *"
+        value: "*/2 * * * *"
       - key: GMAIL_SYNC_CRON
         value: "*/5 * * * *"
       - key: APP_TIMEZONE
@@ -74,7 +74,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: DISCOVERY_CRON
-        value: "*/30 * * * *"
+        value: "*/2 * * * *"
       - key: GMAIL_SYNC_CRON
         value: "*/5 * * * *"
       - key: APP_TIMEZONE

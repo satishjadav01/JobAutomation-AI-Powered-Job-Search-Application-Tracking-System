@@ -73,7 +73,7 @@ const EXPIRATION_QUEUE_NAME = "job-expiration";
 const RECOMMENDATION_QUEUE_NAME = "job-recommendation";
 const AGENT_QUEUE_NAME = "agent-tasks";
 const GMAIL_QUEUE_NAME = "gmail-sync";
-const DEFAULT_CRON = env.DISCOVERY_CRON || "*/30 * * * *";
+const DEFAULT_CRON = env.DISCOVERY_CRON || "*/2 * * * *";
 const DEFAULT_GMAIL_CRON = env.GMAIL_SYNC_CRON || "*/5 * * * *";
 const DEFAULT_TIMEZONE = normalizeTimezone(env.APP_TIMEZONE, "Asia/Kolkata");
 
@@ -472,10 +472,29 @@ export async function initializeDiscoveryScheduler(options?: {
     discoveryWorker = new Worker<DiscoveryJobPayload>(
       QUEUE_NAME,
       async (job: BullJob<DiscoveryJobPayload>) => {
-        await executeHourlyAutomationCycle(
-          job.data.userId,
-          job.data.triggerType
-        );
+        const lockKey = `discovery-lock:${job.data.userId}`;
+        if (redisClient) {
+          const acquired = await redisClient.set(
+            lockKey,
+            "1",
+            "PX",
+            110_000,
+            "NX"
+          );
+          if (!acquired) {
+            return;
+          }
+        }
+        try {
+          await executeHourlyAutomationCycle(
+            job.data.userId,
+            job.data.triggerType
+          );
+        } finally {
+          if (redisClient) {
+            await redisClient.del(lockKey).catch(() => undefined);
+          }
+        }
         const minuteBucket = Math.floor(Date.now() / 60_000);
         await Promise.allSettled([
           trackingQueue?.add(
